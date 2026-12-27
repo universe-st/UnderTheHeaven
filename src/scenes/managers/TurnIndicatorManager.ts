@@ -1,5 +1,6 @@
 import type Phaser from 'phaser';
-import { FONT_FAMILY, DEPTH_UI } from '../../constants/Layout';
+import { FONT_FAMILY, DEPTH_UI, computeBattleInfoBarLayout } from '../../constants/Layout';
+import { getSafeInsets } from '../../utils/SafeArea';
 
 export interface TurnIndicatorHost {
   readonly scale: Phaser.Scale.ScaleManager;
@@ -23,7 +24,10 @@ export class TurnIndicatorManager {
   }
 
   create(w: number, h: number): void {
-    this.banner = this.host.add.text(w / 2, h - 440, '', {
+    // 信息栏（头像/血条/牌堆）统一走安全区布局，回合高亮框与「对方思考中…」不再写死旧坐标
+    const layout = computeBattleInfoBarLayout(w, h, getSafeInsets().left);
+
+    this.banner = this.host.add.text(w / 2, h - 454, '', {
       fontSize: '56px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
@@ -33,22 +37,37 @@ export class TurnIndicatorManager {
     }).setOrigin(0.5).setDepth(DEPTH_UI).setVisible(false)
       .setShadow(0, 4, '#ffd700', 12, true, true);
 
-    this.thinking = this.host.add.text(660, 67, '对方思考中…', {
+    this.thinking = this.host.add.text(
+      layout.enemyBarX + layout.barW + 24,
+      layout.enemyBarTop + layout.barH / 2,
+      '对方思考中…',
+      {
       fontSize: '28px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#3a1a08',
       stroke: '#fff8e8',
       strokeThickness: 4,
-    }).setOrigin(0, 0.5).setDepth(DEPTH_UI).setVisible(false);
+      },
+    ).setOrigin(0, 0.5).setDepth(DEPTH_UI).setVisible(false);
 
+    // 敌方高亮框：包住头像 + 血条（含内置牌堆数），外扩 8/4px
+    const enemyLeft = Math.max(2, layout.avatarLeft - 8);
+    const enemyTop = Math.max(2, layout.avatarY - layout.avatarSize / 2 - 4);
+    const enemyRight = layout.enemyBarX + layout.barW + 8;
+    const enemyBottom = layout.enemyBarTop + layout.barH + 4;
     this.enemyFrame = this.host.add.graphics().setDepth(DEPTH_UI + 1).setVisible(false);
     this.enemyFrame.lineStyle(3, 0xffd700, 0.9);
-    this.enemyFrame.strokeRoundedRect(8, 8, 540, 92, 8);
+    this.enemyFrame.strokeRoundedRect(enemyLeft, enemyTop, enemyRight - enemyLeft, enemyBottom - enemyTop, 8);
 
+    // 玩家高亮框：包住名字 + 血条（含内置牌堆数）
+    const playerLeft = layout.enemyBarX - 8;
+    const playerTop = layout.playerNameY - 6;
+    const playerRight = layout.enemyBarX + layout.barW + 8;
+    const playerBottom = layout.playerBarTop + layout.barH + 6;
     this.playerFrame = this.host.add.graphics().setDepth(DEPTH_UI + 1).setVisible(false);
     this.playerFrame.lineStyle(3, 0xffd700, 0.9);
-    this.playerFrame.strokeRoundedRect(104, h - 412, 452, 92, 8);
+    this.playerFrame.strokeRoundedRect(playerLeft, playerTop, playerRight - playerLeft, playerBottom - playerTop, 8);
   }
 
   showPlayerTurn(text: string): void {

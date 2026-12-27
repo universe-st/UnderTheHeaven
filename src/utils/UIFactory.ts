@@ -1,11 +1,20 @@
 import Phaser from 'phaser';
 import { FONT_FAMILY, DEPTH_BG, DEPTH_BG_BORDER, DEPTH_OVERLAY, DEPTH_OVERLAY_TEXT, DEPTH_UI } from '../constants/Layout';
+import { computeTitlePlateLayout, layoutDisabledButtonContent } from './uiFactoryPure';
 
 const DARK_BG_COLOR = 0x1a0f05;
 const BORDER_COLOR = 0x6a4a2a;
 const ACCENT_COLOR = 0xb89040;
 const ACCENT_BRIGHT_COLOR = 0xd4a843;
 const PANEL_BG_COLOR = 0x1a0f05;
+/** 禁用按钮：深檀近不透明底 + 暗金描边 + 可读的次要文字（不用 alpha 叠亮背景发灰） */
+const DISABLED_BUTTON_BG = 0x241509;
+const DISABLED_BUTTON_TOP = 0x3a2410;
+const DISABLED_BUTTON_STROKE = 0x8a6a3c;
+const DISABLED_BUTTON_INNER = 0x5a4030;
+const DISABLED_TEXT_COLOR = '#c8b48a';
+const DISABLED_TEXT_STROKE = '#140b04';
+const DISABLED_HINT_COLOR = '#b39c72';
 
 export interface ButtonConfig {
   w?: number;
@@ -18,17 +27,34 @@ export interface ButtonConfig {
   hoverStroke?: number;
   pressedBg?: number;
   pressedStroke?: number;
+  /** 是否在四角绘制回纹式角饰（用于强调主 CTA，默认关闭） */
+  corners?: boolean;
+}
+
+export interface DisabledButtonOptions {
+  /** 标签前的小图标（与普通按钮 `${icon}  ${label}` 的写法一致） */
+  icon?: string;
+  /** 状态说明（如「暂无存档」）：同排放得下时跟在标签右侧，放不下自动上下堆叠 */
+  hint?: string;
+  radius?: number;
+  fontSize?: string;
+  hintFontSize?: string;
+  /** 主标签文字样式覆盖（默认已含禁用态可读配色） */
+  textStyle?: Phaser.Types.GameObjects.Text.TextStyle;
+  /** 状态说明文字样式覆盖 */
+  hintStyle?: Phaser.Types.GameObjects.Text.TextStyle;
 }
 
 const DEFAULT_BUTTON: Required<ButtonConfig> = {
-  w: 340, h: 72, radius: 6,
+  w: 340, h: 80, radius: 6,
   textStyle: {
-    fontSize: '32px', fontFamily: FONT_FAMILY, fontStyle: 'bold',
+    fontSize: '36px', fontFamily: FONT_FAMILY, fontStyle: 'bold',
     color: '#ffe9b0', stroke: '#2a1008', strokeThickness: 3,
   },
   normalBg: 0x5a3018, normalStroke: 0xc8a050,
   hoverBg: 0x6b3820, hoverStroke: 0xe8d5a3,
   pressedBg: 0x3a2010, pressedStroke: 0xa08040,
+  corners: false,
 };
 
 export class UIFactory {
@@ -95,21 +121,23 @@ export class UIFactory {
     gfx.strokeRoundedRect(px + 3, py + 3, pw - 6, ph - 6, radius - 2);
 
     if (title) {
-      const labelX = px + 16;
-      const labelY = py - 10;
-      const titleW = title.length * 30 + 24;
-      const labelBg = scene.add.graphics();
-      labelBg.fillStyle(PANEL_BG_COLOR, 0.9);
-      labelBg.fillRoundedRect(labelX - 6, labelY - 10, titleW, 32, 6);
-      labelBg.lineStyle(1, ACCENT_COLOR, 0.4);
-      labelBg.strokeRoundedRect(labelX - 6, labelY - 10, titleW, 32, 6);
-
-      scene.add.text(labelX, labelY + 4, title, {
+      // 先创建标题文字并实测宽高，再据此计算底板（绝不再按字符数硬算宽度 / 固定 32px 高度裁字）
+      const titleText = scene.add.text(px, py, title, {
         fontSize: titleFontSize,
         fontFamily: FONT_FAMILY,
         fontStyle: 'bold',
         color: '#e0b050',
       }).setOrigin(0, 0.5);
+      const layout = computeTitlePlateLayout(px, py, pw, titleText.width, titleText.height);
+      titleText.setPosition(layout.textX, layout.textY);
+
+      const labelBg = scene.add.graphics();
+      labelBg.fillStyle(PANEL_BG_COLOR, 0.9);
+      labelBg.fillRoundedRect(layout.x, layout.y, layout.width, layout.height, layout.radius);
+      labelBg.lineStyle(1, ACCENT_COLOR, 0.4);
+      labelBg.strokeRoundedRect(layout.x, layout.y, layout.width, layout.height, layout.radius);
+      // 底板后创建，需把标题文字提回最上层
+      scene.children.bringToTop(titleText);
     }
   }
 
@@ -156,6 +184,76 @@ export class UIFactory {
     gfx.lineBetween(cx + hw, cy + hh, cx + hw, cy + hh - corner);
   }
 
+  /**
+   * 禁用态按钮：与普通按钮同尺寸/同位置，深檀近不透明底 + 暗金描边 + 可读的次要文字，
+   * 不使用 0.5 alpha（叠在明亮背景上会发灰发白）。不创建任何交互热区，点击不会触发回调。
+   * 可带一行状态说明（opts.hint），由 layoutDisabledButtonContent 决定同行或堆叠。
+   */
+  static disabledButton(
+    scene: Phaser.Scene,
+    x: number, y: number, w: number, h: number,
+    label: string,
+    options?: DisabledButtonOptions
+  ): Phaser.GameObjects.Container {
+    const radius = options?.radius ?? 6;
+    const container = scene.add.container(0, 0).setDepth(DEPTH_UI);
+
+    const gfx = scene.add.graphics();
+    gfx.fillStyle(DISABLED_BUTTON_BG, 0.97);
+    gfx.fillRoundedRect(x - w / 2, y - h / 2, w, h, radius);
+    // 顶部微亮层次（与普通按钮同构，但整体保持深色不透明观感）
+    gfx.fillStyle(DISABLED_BUTTON_TOP, 0.5);
+    gfx.fillRoundedRect(x - w / 2 + 2, y - h / 2 + 2, w - 4, h / 2 - 2, {
+      tl: Math.max(0, radius - 2), tr: Math.max(0, radius - 2), bl: 0, br: 0,
+    });
+    gfx.lineStyle(1.5, DISABLED_BUTTON_STROKE, 0.95);
+    gfx.strokeRoundedRect(x - w / 2, y - h / 2, w, h, radius);
+    gfx.lineStyle(1, DISABLED_BUTTON_INNER, 0.55);
+    gfx.strokeRoundedRect(x - w / 2 + 4, y - h / 2 + 4, w - 8, h - 8, Math.max(0, radius - 2));
+    container.add(gfx);
+
+    const mainContent = options?.icon ? `${options.icon}  ${label}` : label;
+    const mainText = scene.add.text(0, 0, mainContent, {
+      fontSize: options?.fontSize ?? '36px',
+      fontFamily: FONT_FAMILY,
+      fontStyle: 'bold',
+      color: DISABLED_TEXT_COLOR,
+      stroke: DISABLED_TEXT_STROKE,
+      strokeThickness: 2,
+      ...(options?.textStyle ?? {}),
+    }).setOrigin(0, 0.5);
+
+    let hintText: Phaser.GameObjects.Text | null = null;
+    if (options?.hint) {
+      hintText = scene.add.text(0, 0, options.hint, {
+        fontSize: options?.hintFontSize ?? '26px',
+        fontFamily: FONT_FAMILY,
+        color: DISABLED_HINT_COLOR,
+        stroke: DISABLED_TEXT_STROKE,
+        strokeThickness: 1,
+        ...(options?.hintStyle ?? {}),
+      }).setOrigin(0, 0.5);
+    }
+
+    const layout = layoutDisabledButtonContent({
+      buttonW: w,
+      buttonH: h,
+      mainW: mainText.width,
+      mainH: mainText.height,
+      hintW: hintText?.width ?? 0,
+      hintH: hintText?.height ?? 0,
+    });
+    mainText.setPosition(x + layout.mainX, y + layout.mainY);
+    if (hintText) hintText.setPosition(x + layout.hintX, y + layout.hintY);
+
+    container.add(mainText);
+    if (hintText) container.add(hintText);
+
+    // 禁用态：无 setInteractive 热区，点击不会触发任何回调
+    container.setData('disabled', true);
+    return container;
+  }
+
   static button(
     scene: Phaser.Scene,
     x: number, y: number, icon: string, label: string,
@@ -174,6 +272,7 @@ export class UIFactory {
       gfx.fillRoundedRect(x - cfg.w / 2 + 2, y - cfg.h / 2 + 2, cfg.w - 4, cfg.h / 2 - 2, { tl: 5, tr: 5, bl: 0, br: 0 });
       gfx.lineStyle(1.5, cfg.normalStroke, 0.85);
       gfx.strokeRoundedRect(x - cfg.w / 2, y - cfg.h / 2, cfg.w, cfg.h, cfg.radius);
+      if (cfg.corners) drawCornerAccents(cfg.normalStroke, 0.9);
     };
     const drawHover = () => {
       gfx.clear();
@@ -185,6 +284,23 @@ export class UIFactory {
       gfx.strokeRoundedRect(x - cfg.w / 2, y - cfg.h / 2, cfg.w, cfg.h, cfg.radius);
       gfx.lineStyle(4, cfg.hoverStroke - 0x203010, 0.12);
       gfx.strokeRoundedRect(x - cfg.w / 2 - 2, y - cfg.h / 2 - 2, cfg.w + 4, cfg.h + 4, cfg.radius + 2);
+      if (cfg.corners) drawCornerAccents(cfg.hoverStroke, 1);
+    };
+    // 四角回纹式角饰：内缩 9px 的 L 形短线，仅在 corners=true 时绘制
+    const drawCornerAccents = (stroke: number, alpha: number) => {
+      const inset = 9;
+      const len = 14;
+      const l = x - cfg.w / 2 + inset;
+      const r = x + cfg.w / 2 - inset;
+      const t = y - cfg.h / 2 + inset;
+      const b = y + cfg.h / 2 - inset;
+      gfx.lineStyle(2, stroke, alpha);
+      gfx.beginPath();
+      gfx.moveTo(l, t + len); gfx.lineTo(l, t); gfx.lineTo(l + len, t);
+      gfx.moveTo(r - len, t); gfx.lineTo(r, t); gfx.lineTo(r, t + len);
+      gfx.moveTo(r, b - len); gfx.lineTo(r, b); gfx.lineTo(r - len, b);
+      gfx.moveTo(l + len, b); gfx.lineTo(l, b); gfx.lineTo(l, b - len);
+      gfx.strokePath();
     };
     drawNormal();
     container.add(gfx);
@@ -192,15 +308,19 @@ export class UIFactory {
     const text = scene.add.text(x, y, `${icon}  ${label}`, cfg.textStyle).setOrigin(0.5);
     container.add(text);
 
+    let fired = false;
     const zone = scene.add.zone(x, y, cfg.w, cfg.h).setInteractive({ cursor: 'pointer' });
     zone.on('pointerover', () => drawHover());
     zone.on('pointerout', () => drawNormal());
     zone.on('pointerdown', () => {
+      // 按下动画期间忽略第二次 pointerdown，避免快速双击触发两次业务回调
+      if (fired) return;
+      fired = true;
       scene.tweens.add({
         targets: text,
         scaleX: 0.96, scaleY: 0.96, duration: 60, yoyo: true,
         ease: 'Sine.easeInOut',
-        onComplete: () => { drawNormal(); callback(); },
+        onComplete: () => { fired = false; drawNormal(); callback(); },
       });
     });
     container.add(zone);
@@ -214,14 +334,15 @@ export class UIFactory {
     sfxKey?: string
   ): void {
     const closeText = scene.add.text(x, y, '✕', {
-      fontSize: '36px',
+      fontSize: '38px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#7a5a3a',
       stroke: '#f5f0e2',
       strokeThickness: 1,
     }).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
-    const closeZone = scene.add.zone(x, y, 52, 52)
+    // 透明热区 72×72：满足触控目标 ≥ 72px
+    const closeZone = scene.add.zone(x, y, 72, 72)
       .setInteractive({ cursor: 'pointer' })
       .setDepth(DEPTH_OVERLAY_TEXT);
     closeZone.on('pointerover', () => closeText.setColor('#2a1008'));

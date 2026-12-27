@@ -3,11 +3,13 @@ import type { Card} from '../models/Card';
 import { createDeck, shuffleDeck, sortHand, resetCardIdCounter, getNextCardId, cardScoreBoostKey } from '../models/Card';
 import type { BattleState, HandPattern, BattleConfig } from '../models/BattleTypes';
 import { GameAudioManager } from '../utils/GameAudioManager';
+import { VoiceManager } from '../utils/VoiceManager';
 import type { PlayerCharacterId, EnemyCharacterId} from '../models/Character';
 import { PLAYER_CHARACTERS, ENEMY_CHARACTERS, ENEMY_CHARACTER_LIST, randomPlayerCharacter } from '../models/Character';
 import { getCharacterEnemyName } from '../engine/CharacterAbilities';
-import { PLAYER_VITALITY } from '../models/RunState';
+import { playerBaseVitality } from '../models/RunState';
 import { getRun, save as saveRun } from '../models/RunManager';
+import { applyAnimationSpeed } from '../settings/GameSettings';
 import { battleStartBuciMods } from '../engine/BuciEffects';
 import { BuciBarManager, BUCI_SLOT_H } from './managers/BuciBarManager';
 import { SkillEventBus, SkillRegistry, SkillRunner, SkillVisualManagerImpl, ALL_SKILL_DEFINITIONS, SkillTiming, type SkillContext, type ActiveSkillDefinition } from '../skills';
@@ -238,13 +240,18 @@ export class GameScene extends Phaser.Scene implements HandSelectEvent {
     this.currentActiveSkillId = null;
 
     this.turnIndicatorManager?.destroy();
-    this.tweens.timeScale = 1;
+    // 按玩家设置统一动画速度（同时同步 tweens.timeScale 与 time.timeScale）
+    applyAnimationSpeed(this);
 
     this.tweens.killAll();
   }
 
   create(): void {
     this.resetSceneState();
+    // 进入新战斗先清空上一场残留的语音队列/正在播放的语音；离开战斗时同样清理，避免串场
+    VoiceManager.stop();
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => VoiceManager.stop());
+    applyAnimationSpeed(this);
     const { width, height } = this.scale;
     this.cameras.main.fadeIn(400);
 
@@ -423,7 +430,12 @@ export class GameScene extends Phaser.Scene implements HandSelectEvent {
     const enemyName = getCharacterEnemyName(enemyCharId);
     const playerChar = PLAYER_CHARACTERS[playerCharId];
 
-    const playerVit = runMode ? PLAYER_VITALITY + (run?.vitalityMaxBoost ?? 0) + vitalityUp : (this.testConfig?.playerVitality ?? 500);
+    // 玩家气数 = 模式基础气数（标准/无尽 500、快速 600）+ 事件气数上限加成 + 战斗内卦象加成
+    const playerVit = runMode
+      ? (run
+        ? playerBaseVitality(run) + (run.vitalityMaxBoost ?? 0) + vitalityUp
+        : 500 + vitalityUp)
+      : (this.testConfig?.playerVitality ?? 500);
     const enemyVit = runMode ? runMode.enemyVitality : (this.testConfig?.enemyVitality ?? 500);
 
     return {
@@ -517,7 +529,7 @@ export class GameScene extends Phaser.Scene implements HandSelectEvent {
   }
 
   private createPatternHint(w: number, h: number): void {
-    this.patternHintText = this.add.text(w / 2, h - 370, '', {
+    this.patternHintText = this.add.text(w / 2, h - 386, '', {
       fontSize: '28px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
@@ -687,10 +699,13 @@ export class GameScene extends Phaser.Scene implements HandSelectEvent {
   // ═══════════════════════════════════════════════
 
   updateUIForPhase(): void {
+    // 每个阶段刷新只枚举一次全部可出牌型（最多 17 张手牌），供出牌按钮与提示按钮共用
+    const isPlayerPhase = this.phase === 'player_init' || this.phase === 'player_respond';
+    const canPlay = isPlayerPhase ? this.playerHasPlayablePattern() : false;
     switch (this.phase) {
       case 'player_init':
         this.turnIndicatorManager.showPlayerTurn('轮到你出牌');
-        this.btnPlay.setVisible(this.playerHasPlayablePattern());
+        this.btnPlay.setVisible(canPlay);
         this.btnPassText.setColor('#8a7a5a');
         this.btnPass.setVisible(false);
         // 主动技按钮由 updateActiveSkillButton 决定（含无需选牌的改制）
@@ -698,7 +713,7 @@ export class GameScene extends Phaser.Scene implements HandSelectEvent {
         break;
       case 'player_respond':
         this.turnIndicatorManager.showPlayerTurn('跟牌或不出');
-        this.btnPlay.setVisible(this.playerHasPlayablePattern());
+        this.btnPlay.setVisible(canPlay);
         this.btnPass.setVisible(true);
         this.btnPassText.setColor('#1a0804');
         if (this.btnSkill) this.btnSkill.setVisible(false);
@@ -725,10 +740,9 @@ export class GameScene extends Phaser.Scene implements HandSelectEvent {
         break;
     }
 
-    const isPlayerPhase = this.phase === 'player_init' || this.phase === 'player_respond';
     if (this.btnHint) {
       this.btnHint.setVisible(isPlayerPhase);
-      this.btnHintText.setColor(this.playerHasPlayablePattern() ? '#1a0a04' : '#8a7a5a');
+      this.btnHintText.setColor(canPlay ? '#1a0a04' : '#8a7a5a');
     }
 
     // 主动卦可用性：仅 player_init（主动技可发动阶段）由 updateActiveSkillButton 控制；

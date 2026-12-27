@@ -12,13 +12,28 @@ import type { FourSeal } from '../../models/FourSeal';
 import { GameAudioManager } from '../../utils/GameAudioManager';
 import { waitForDelay, waitForTween, waitForCounterTween, animateCoefficientUpdate } from '../../utils/AnimationUtils';
 import { ensureVfxTextures, VFX_TEX } from '../../utils/VfxTextures';
+import { getAnimationSpeed } from '../../settings/GameSettings';
+import {
+  FINAL_DAMAGE_HOLD_REAL_MS,
+  bigPlayCallout,
+  finalDamageHoldSceneMs,
+  shakeProfileFor,
+} from '../../utils/damageFeel';
 import { JuiceManager } from './JuiceManager';
-import { FONT_FAMILY, DEPTH_DAMAGE, DEPTH_CENTER_BASE } from '../../constants/Layout';
+import { FONT_FAMILY, DEPTH_DAMAGE, DEPTH_CENTER_BASE, DEPTH_UI } from '../../constants/Layout';
 import { SkillTiming, type SkillContext, type SkillEventBus } from '../../skills';
 import type { PlayerCharacterId } from '../../models/Character';
 import type { BattleConfig } from '../../models/BattleTypes';
 
 type GamePhase = 'player_init' | 'player_respond' | 'ai_init' | 'ai_respond' | 'animating' | 'game_over';
+
+/**
+ * 最终伤害数字形成后的定格显示时长（ms，真实时间）：在结算原有节奏之上额外停留约 500ms。
+ * 场景 time.timeScale = tweens.timeScale = 动画速度（1×/1.5×/2×/3×），
+ * 因此等待延迟取 `FINAL_DAMAGE_HOLD_MS × time.timeScale`（500/750/1000/1500 场景毫秒），
+ * 真实停留恒约 500ms（见 utils/damageFeel.ts 与单测）。
+ */
+const FINAL_DAMAGE_HOLD_MS = FINAL_DAMAGE_HOLD_REAL_MS;
 
 interface DamageSettlementHost {
   readonly scale: Phaser.Scale.ScaleManager;
@@ -44,12 +59,152 @@ interface DamageSettlementHost {
 export class DamageSettlementManager {
   private host: DamageSettlementHost;
   private scene: Phaser.Scene;
-  private juice: JuiceManager;
+  /** 战斗打击感/特效管理器（只读公开：供 GameScene / 其他 Manager 复用 healAtBar、healBurst、updateLowHpAuras、cardTrail 等通用反馈） */
+  readonly juice: JuiceManager;
+  private destroyed = false;
+  private holdTimer: Phaser.Time.TimerEvent | null = null;
+  private holdResolve: (() => void) | null = null;
+  private counterBumpTween: Phaser.Tweens.Tween | Phaser.Tweens.TweenChain | null = null;
 
   constructor(host: DamageSettlementHost & Phaser.Scene) {
     this.host = host;
     this.scene = host;
     this.juice = new JuiceManager(host);
+    this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.handleSceneShutdown, this);
+    this.scene.events.once(Phaser.Scenes.Events.DESTROY, this.handleSceneShutdown, this);
+  }
+
+  /** 场景切换/重启：停止定格计时并清理特效，同时把未完成的异步结算标记为已取消 */
+  private handleSceneShutdown(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.host.damageSettlementCancelled = true;
+    this.cancelFinalDamageHold();
+    this.counterBumpTween = null;
+    this.juice.destroy();
+  }
+
+  /** 当前场景时钟的真实缩放倍率（未接入 applyAnimationSpeed 时回退为设置值） */
+  private currentClockScale(): number {
+    const ts = this.scene.time?.timeScale;
+    return typeof ts === 'number' && ts > 0 ? ts : getAnimationSpeed();
+  }
+
+  /**
+   * 最终伤害定格：真实 500ms（不受全局动画速度吞掉）。
+   * 场景 time.timeScale = speed 时，Clock 的真实时长 = delay / speed，
+   * 所以 sceneDelay = 500 × speed（1×=500、1.5×=750、2×=1000、3×=1500），实际停留 ≈ 500ms。
+   */
+  private waitFinalDamageHold(): Promise<void> {
+    return new Promise(resolve => {
+      if (this.destroyed) {
+        resolve();
+        return;
+      }
+      const sceneMs = finalDamageHoldSceneMs(this.currentClockScale(), FINAL_DAMAGE_HOLD_MS);
+      this.holdResolve = resolve;
+      this.holdTimer = this.scene.time.delayedCall(sceneMs, () => {
+        this.holdTimer = null;
+        this.holdResolve = null;
+        resolve();
+      });
+    });
+  }
+
+  /** 取消未完成的定格计时，并立即唤醒等待方（调用方随后会检查 damageSettlementCancelled 退出） */
+  private cancelFinalDamageHold(): void {
+    if (this.holdTimer) {
+      this.holdTimer.remove(false);
+      this.holdTimer = null;
+    }
+    const resolve = this.holdResolve;
+    this.holdResolve = null;
+    resolve?.();
+  }
+
+  /** 按当前双方气数刷新低血量警示（≤25% 亮起克制的红色呼吸光，恢复/阵亡熄灭） */
+  private refreshLowHpAuras(): void {
+    if (this.destroyed) return;
+    const playerMax = Math.max(1, this.host.battle.player.vitalityMax);
+    const enemyMax = Math.max(1, this.host.battle.enemy.vitalityMax);
+    this.juice.updateLowHpAuras(
+      this.host.battle.player.vitality / playerMax,
+      this.host.battle.enemy.vitality / enemyMax,
+    );
+  }
+
+  /**
+   * 公开钩子：当 GameScene / 技能通过伤害结算之外的路径直接改动气数（如技能回血、直接扣血）时，
+   * 调用本方法按当前 battle 双方气数刷新低血量警示（≤25% 亮起红色呼吸光，恢复/阵亡熄灭）。
+   */
+  refreshLowHpWarnings(): void {
+    this.refreshLowHpAuras();
+  }
+
+  /** 单牌计分累加时的数字回弹（连击感） */
+  private bumpCounter(counterText: Phaser.GameObjects.Text): void {
+    if (!counterText.scene) return;
+    this.counterBumpTween?.stop();
+    this.counterBumpTween = null;
+    counterText.setScale(1);
+    const tween = this.scene.tweens.add({
+      targets: counterText,
+      scaleX: 1.14,
+      scaleY: 1.14,
+      duration: 90,
+      yoyo: true,
+      ease: 'Sine.easeOut',
+      onComplete: () => {
+        if (this.counterBumpTween === tween) this.counterBumpTween = null;
+        if (counterText.scene) counterText.setScale(1);
+      },
+    });
+    this.counterBumpTween = tween;
+  }
+
+  /** 最终伤害数字强化：放大字号 + 金/红描边 + 放大回弹（大牌型附加短促横向抖动，制造暴击感） */
+  private emphasizeFinalDamage(
+    counterText: Phaser.GameObjects.Text,
+    opts: { big: boolean; color: string; glow: string },
+  ): void {
+    if (!counterText.scene) return;
+    this.counterBumpTween?.stop();
+    this.counterBumpTween = null;
+    counterText
+      .setFontSize(opts.big ? 132 : 104)
+      .setColor(opts.color)
+      .setStroke('#1a0500', opts.big ? 10 : 8)
+      .setShadow(0, 6, opts.glow, opts.big ? 28 : 22, true, true)
+      .setAlpha(1)
+      .setScale(0.68);
+
+    const chain = this.scene.tweens.chain({
+      targets: counterText,
+      tweens: [
+        { scaleX: 1.24, scaleY: 1.24, duration: 150, ease: 'Back.easeOut' },
+        { scaleX: 1, scaleY: 1, duration: 150, ease: 'Sine.easeInOut' },
+      ],
+      onComplete: () => {
+        if (this.counterBumpTween === chain) this.counterBumpTween = null;
+        if (counterText.scene) counterText.setScale(1);
+      },
+    });
+    this.counterBumpTween = chain;
+
+    if (opts.big) {
+      const baseX = counterText.x;
+      this.scene.tweens.add({
+        targets: counterText,
+        x: baseX + 9,
+        duration: 34,
+        yoyo: true,
+        repeat: 3,
+        ease: 'Sine.easeInOut',
+        onComplete: () => {
+          if (counterText.scene) counterText.x = baseX;
+        },
+      });
+    }
   }
 
   async playDamageSettlement(
@@ -57,8 +212,14 @@ export class DamageSettlementManager {
     target: 'enemy' | 'player',
     isEmptyHand: boolean,
   ): Promise<void> {
+    if (this.destroyed) return;
     this.host.phase = 'animating';
     this.host.damageSettlementCancelled = false;
+    // 结算开始即隐藏回合提示与出牌/不出按钮（「出完手牌」「不出」等路径在结算前不会刷新 UI），
+    // 避免旧的「轮到你出牌 / 跟牌或不出」与最终伤害数字、大牌型横幅重叠；
+    // 结算结束（或取消）后由 BattleFlowManager / cancelDamageSettlement 统一恢复界面。
+    this.host.updateUIForPhase();
+    this.refreshLowHpAuras();
 
     const cards = [...this.host.centerCards];
     // 伤害得分基准为牌面分数 score（视为牌用视为点数；无视为时取 score，旧数据兜底 rank）
@@ -93,9 +254,9 @@ export class DamageSettlementManager {
       fontSize: isBombPattern ? '112px' : '76px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
-      color: isBombPattern ? '#ff2200' : '#e04040',
+      color: isBombPattern ? '#ff2200' : '#e85030',
       stroke: '#1a0500',
-      strokeThickness: 6,
+      strokeThickness: 7,
     }).setOrigin(0.5).setDepth(DEPTH_DAMAGE).setShadow(0, 4, '#ff8800', 18, true, true);
 
 
@@ -130,6 +291,7 @@ export class DamageSettlementManager {
       counterText, pattern, damageInfo, damageInfo.baseCoefficient, isEmptyHand, target, sourceCharId, seals,
     );
     if (this.host.damageSettlementCancelled) return;
+    this.refreshLowHpAuras();
   }
 
   private async stage1RevealCards(
@@ -288,6 +450,19 @@ export class DamageSettlementManager {
       const newSum = (parseInt(counterText.text, 10) || 0) + cardScore;
       counterText.setText(`${newSum}`);
       damageInfo.sumRanks += singleCard.scoreBonus;
+
+      // 每张牌命中/累加：轻量爆点（3-4 个粒子，弧线/刀光不生成大环）+ 计分数字回弹 + 极短点震。
+      // 一张牌型最多 17 张，这里刻意控制粒子数量，配合对象池避免叠加几十个纹理/对象。
+      this.juice.impactBurst(card.x, card.y, {
+        color: isExtraRound ? 0xffe08a : 0xffc86b,
+        accent: 0xfff1c8,
+        scale: isExtraRound ? 0.56 : 0.5,
+        sparkCount: isExtraRound ? 4 : 3,
+        ring: false,
+        glow: true,
+      });
+      this.bumpCounter(counterText);
+      if (!isExtraRound) this.juice.microShake(0.0024, 70);
 
       await this.host.skillEventBus.emit(SkillTiming.AFTER_SINGLE_CARD_SETTLEMENT, singleCardCtx);
       if (this.host.damageSettlementCancelled) return;
@@ -457,7 +632,7 @@ export class DamageSettlementManager {
 
     await this.stage3ApplyDamage(
       counterText, coeffText, multiplierText, damageInfo, target, pattern, sourceCharId,
-      { emitEvents: true, fadeLabels: true },
+      { emitEvents: true, fadeLabels: true, isEmptyHand },
     );
     if (this.host.damageSettlementCancelled) return;
   }
@@ -470,15 +645,16 @@ export class DamageSettlementManager {
     target: 'enemy' | 'player',
     pattern: HandPattern,
     sourceCharId: string,
-    opts: { emitEvents: boolean; fadeLabels: boolean },
+    opts: { emitEvents: boolean; fadeLabels: boolean; isEmptyHand: boolean },
   ): Promise<void> {
-    if (this.host.damageSettlementCancelled) return;
+    if (this.host.damageSettlementCancelled || this.destroyed) return;
     const { height } = this.host.scale;
 
     const labelsToFade: Phaser.GameObjects.Text[] = opts.fadeLabels ? [coeffText, multiplierText] : [];
 
     const currentDisplay = parseInt(counterText.text, 10) || damageInfo.sumRanks;
 
+    // ① 系数/倍数标签淡出 + 累计数字滚动到最终伤害
     await Promise.all([
       Promise.all(labelsToFade.map(t =>
         waitForTween(this.scene, {
@@ -496,6 +672,7 @@ export class DamageSettlementManager {
         onUpdate: (val) => counterText.setText(`${Math.round(val)}`),
       }),
     ]);
+    if (this.host.damageSettlementCancelled || this.destroyed) return;
 
     if (damageInfo.finalDamage <= 0) {
       await waitForTween(this.scene, {
@@ -504,9 +681,44 @@ export class DamageSettlementManager {
         duration: 1200,
         ease: 'Sine.easeOut',
       });
-      counterText.destroy();
+      if (counterText.scene) counterText.destroy();
       return;
     }
+
+    // ② 最终伤害数值形成：强化描边/字号 + 放大回弹 + 中心冲击环；
+    //    大牌型/清空手牌另加专属横幅 + 全屏轻闪 + 暗角冲击（特效位于数字与血条之下/之外，不遮挡数值）
+    const isBomb = pattern.type === HandType.Bomb || pattern.type === HandType.Rocket;
+    const isEmptyHand = opts.isEmptyHand;
+    const isBigPlay = isBomb || isEmptyHand;
+    const profile = shakeProfileFor(damageInfo.finalDamage, isBomb, isEmptyHand);
+    const callout = bigPlayCallout(isBomb, isEmptyHand, pattern.type === HandType.Rocket ? '王炸' : '炸弹');
+    const finalColor = isBigPlay ? '#ffe45c' : profile.tier === 'heavy' ? '#ffb03a' : '#ff5a36';
+    const finalGlow = isBigPlay ? '#ffb000' : '#ff7a2e';
+
+    this.emphasizeFinalDamage(counterText, { big: isBigPlay, color: finalColor, glow: finalGlow });
+    this.juice.impactBurst(counterText.x, counterText.y, {
+      color: isBigPlay ? 0xffb23e : 0xff7a3a,
+      accent: isBigPlay ? 0xfff3cf : 0xffd7a0,
+      big: isBigPlay,
+      scale: isBigPlay ? 1.02 : 0.68,
+      sparkCount: isBigPlay ? 14 : 5,
+      ring: true,
+      glow: true,
+      depth: DEPTH_DAMAGE - 3,
+    });
+
+    if (callout) {
+      // 横幅固定于顶部中央（避开最终伤害数字/回合提示/按钮/血条）
+      this.juice.banner(callout.title, callout.sub, { accent: 0xffc45c });
+      this.juice.screenFlash(0xffd18a, 0.18, 240);
+      this.juice.vignettePulse(0.46, 520);
+      // 蓄力微震（真正的强震与顿帧在命中扣血瞬间触发，避免与定格互相干扰）
+      this.juice.shake(170, 0.0045);
+    }
+
+    // ③ 最终伤害定格：在数值形成后额外停留约 500ms 真实时间（延迟 = 500 × time.timeScale）
+    await this.waitFinalDamageHold();
+    if (this.host.damageSettlementCancelled || this.destroyed) return;
 
     GameAudioManager.playSfx(this.scene, 'sfx_hurt');
 
@@ -517,28 +729,63 @@ export class DamageSettlementManager {
     const barCenterX = barX + barW / 2;
     const barCenterY = barTargetY + barH / 2;
 
+    // ④ 最终伤害数字携带速度线轨迹飞向受击方血条
+    //    （字号强化后按比例调整飞行缩放，落点显示大小与旧版观感一致）
+    const flyScale = isBigPlay ? 1.45 : 1.55;
+    this.juice.cardTrail(counterText.x, counterText.y, barCenterX, barCenterY, {
+      color: isBigPlay ? 0xffc35a : 0xff8a4a,
+      count: isBigPlay ? 6 : 4,
+      duration: 290,
+    });
     await waitForTween(this.scene, {
       targets: counterText,
       x: barCenterX,
       y: barCenterY,
-      scaleX: 2.0,
-      scaleY: 2.0,
+      scaleX: flyScale,
+      scaleY: flyScale,
       duration: 300,
       ease: 'Cubic.easeIn',
     });
+    if (counterText.scene) counterText.destroy();
+    if (this.host.damageSettlementCancelled || this.destroyed) return;
 
-    counterText.destroy();
-
+    // ⑤ 命中瞬间：分级顿帧 + 震屏 + 血条爆点 + 伤害弹字 + 侧边彩色闪光 + 血条扣减
     const battleObj = target === 'enemy' ? this.host.battle.enemy : this.host.battle.player;
     const newVitality = Math.max(0, battleObj.vitality - damageInfo.finalDamage);
-
-    const isBomb = pattern.type === HandType.Bomb || pattern.type === HandType.Rocket;
-    this.juice.hitstop(80);
-    this.juice.shakeForDamage(damageInfo.finalDamage, isBomb);
+    this.juice.hitstop(profile.hitstopMs);
+    this.juice.shake(profile.durationMs, profile.intensity);
+    this.juice.impactBurst(barCenterX, barCenterY, {
+      color: target === 'enemy' ? 0xff7a3a : 0xff4a3a,
+      accent: 0xffe2a8,
+      big: isBigPlay,
+      scale: 0.88,
+      sparkCount: profile.sparkCount,
+      depth: DEPTH_UI + 2,
+    });
+    this.juice.damagePop(
+      `-${damageInfo.finalDamage}`,
+      barCenterX,
+      barCenterY + (target === 'enemy' ? 98 : -98),
+      {
+        color: finalColor,
+        stroke: '#260600',
+        glow: finalGlow,
+        big: profile.tier === 'heavy' || isBigPlay,
+        depth: DEPTH_DAMAGE + 6,
+      },
+    );
     await Promise.all([
-      this.juice.flashVictimSide(target),
+      this.juice.flashVictimSide(target, {
+        color: target === 'enemy' ? 0xff5a36 : 0xff3a2e,
+        alpha: profile.flashAlpha,
+        duration: 200,
+      }),
       this.host.animateHealthBarDepletionAsync(target, newVitality, 300),
     ]);
+    if (this.host.damageSettlementCancelled || this.destroyed) return;
+
+    // 扣血后立即刷新低血警示：≤25% 亮起克制的红色呼吸光，恢复/阵亡则熄灭
+    this.refreshLowHpAuras();
 
     const healthDecreaseCtx: SkillContext = {
       gameScene: this.scene,
@@ -698,23 +945,16 @@ export class DamageSettlementManager {
     GameAudioManager.playSfx(this.scene, 'sfx_heal');
     this.host.updateVitalityBars();
 
-    const text = this.scene.add.text(card.x, card.y, `+${actual}`, {
-      fontSize: '40px',
-      fontFamily: FONT_FAMILY,
-      fontStyle: 'bold',
-      color: '#00ff44',
-      stroke: '#003300',
-      strokeThickness: 3,
-    }).setOrigin(0.5).setDepth(DEPTH_DAMAGE).setShadow(0, 2, '#66ff88', 14, true, true);
+    // 治疗反馈：牌位绿色爆点 + 被治疗方血条处的绿色脉冲与 +N 弹字（通用方法 healAtBar，
+    // 数字落在血条旁而非中央牌区，避免与橙色计分数字/牌面重叠；VFX 负责自动销毁）
+    const healedSide: 'player' | 'enemy' = target === 'enemy' ? 'player' : 'enemy';
+    const big = actual >= 30;
+    this.juice.healBurst(card.x, card.y, { big });
+    this.juice.healAtBar(healedSide, actual);
+    this.refreshLowHpAuras();
 
-    await waitForTween(this.scene, {
-      targets: text,
-      y: text.y - 80,
-      alpha: 0,
-      duration: 800,
-      ease: 'Sine.easeOut',
-      onComplete: () => text.destroy(),
-    });
+    // 保留一个短拍让 +N 可读（场景时间，随动画速度加快）
+    await waitForDelay(this.scene, 220);
   }
 
   /**
@@ -724,6 +964,13 @@ export class DamageSettlementManager {
    */
   cancelDamageSettlement(gainTurn: boolean = true): void {
     this.host.damageSettlementCancelled = true;
+
+    // 清理本次结算的待执行定格计时、顿帧、回弹 tween 与一次性特效
+    this.cancelFinalDamageHold();
+    this.counterBumpTween?.stop();
+    this.counterBumpTween = null;
+    this.juice.cancelHitstop();
+    this.juice.clearTransientEffects();
 
     const texts = this.scene.children.list.filter(
       c => c instanceof Phaser.GameObjects.Text &&
@@ -766,6 +1013,7 @@ export class DamageSettlementManager {
     this.host.centerCards = [];
     this.host.centerCardsOwner = null;
     this.host.centerDepthCounter = DEPTH_CENTER_BASE;
+    this.refreshLowHpAuras();
 
     // 仅「获得牌权」型取消（张飞断喝）才转移牌权给玩家；
     // 庄周逍遥只取消伤害，牌权仍归出牌方（调用方走正常结算后流程）

@@ -7,15 +7,19 @@ import { UIFactory } from '../../utils/UIFactory';
 import { GameAudioManager } from '../../utils/GameAudioManager';
 import { FONT_FAMILY, DEPTH_OVERLAY, DEPTH_OVERLAY_TEXT } from '../../constants/Layout';
 
+// 面板 1060×800：居中后左右留白 670px、上下各 140px（≥ 64/36 安全边距）
 const PANEL_W = 1060;
-const PANEL_H = 780;
+const PANEL_H = 800;
 const COLS = 7;
-const ROWS = 8;
+// 每页 7×7 = 49 张：为底部 72px 分页按钮留出安全区域（8 行会与分页条重叠）
+const ROWS = 7;
 const PAGE_SIZE = COLS * ROWS;
 const CARD_W = 132;
-const CARD_H = 74;
+const CARD_H = 80;
 const STRIDE_X = 146;
-const STRIDE_Y = 84;
+const STRIDE_Y = 86;
+/** 网格起始 y（相对面板顶部）：标题占 15..73，首行牌顶 = 80 → gap 7 */
+const GRID_TOP = 120;
 
 const SUIT_SYMBOLS: Record<string, string> = {
   spade: '♠',
@@ -28,7 +32,7 @@ const TITLE_STYLE: Phaser.Types.GameObjects.Text.TextStyle = {
   fontSize: '42px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#3a2010', stroke: '#f0e8d8', strokeThickness: 3,
 };
 const BUTTON_STYLE: Phaser.Types.GameObjects.Text.TextStyle = {
-  fontSize: '30px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#ffe9b0', stroke: '#2a1008', strokeThickness: 3,
+  fontSize: '32px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#ffe9b0', stroke: '#2a1008', strokeThickness: 3,
 };
 
 /**
@@ -103,13 +107,18 @@ export class DeckModal {
 
     container.add(UIFactory.modalOverlay(this.scene, width, height, () => this.close()));
     container.add(UIFactory.modalPanel(this.scene, px, py, PANEL_W, PANEL_H, 10));
+    // 面板拦截点击，避免点在面板内穿透遮罩关闭
+    container.add(this.scene.add.zone(px, py, PANEL_W, PANEL_H).setInteractive());
 
-    container.add(this.scene.add.text(cx, py + 50, '牌  组', TITLE_STYLE).setOrigin(0.5));
+    container.add(this.scene.add.text(cx, py + 46, '牌  组', TITLE_STYLE).setOrigin(0.5));
 
-    const closeText = this.scene.add.text(px + PANEL_W - 40, py + 32, '✕', {
-      fontSize: '32px', fontFamily: FONT_FAMILY, color: '#7a5a3a',
+    // 关闭按钮：72×72 热区，38px ✕
+    const closeX = px + PANEL_W - 48;
+    const closeY = py + 46;
+    const closeText = this.scene.add.text(closeX, closeY, '✕', {
+      fontSize: '38px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#7a5a3a',
     }).setOrigin(0.5);
-    const closeZone = this.scene.add.zone(px + PANEL_W - 40, py + 32, 52, 52).setInteractive({ cursor: 'pointer' });
+    const closeZone = this.scene.add.zone(closeX, closeY, 72, 72).setInteractive({ cursor: 'pointer' });
     closeZone.on('pointerover', () => closeText.setColor('#2a1008'));
     closeZone.on('pointerout', () => closeText.setColor('#7a5a3a'));
     closeZone.on('pointerdown', () => {
@@ -118,31 +127,32 @@ export class DeckModal {
     });
     container.add([closeText, closeZone]);
 
-    // 牌网格（标准 54 张恰好一页，购买牌多时分页）
+    // 牌网格（标准 54 张分两页；购买牌更多时续页）
     const cards = this.pages[this.page]!;
     const gridX = px + (PANEL_W - (COLS - 1) * STRIDE_X - CARD_W) / 2 + CARD_W / 2;
-    const gridY = py + 112;
+    const gridY = py + GRID_TOP;
     cards.forEach((card, i) => {
       const col = i % COLS;
       const row = Math.floor(i / COLS);
       container.add(this.createCardTile(card, gridX + col * STRIDE_X, gridY + row * STRIDE_Y));
     });
 
-    // 分页控件（仅多页时显示）
+    // 分页控件（仅多页时显示）：位于最后一行下方，72px 高按钮不压牌格
     if (this.pages.length > 1) {
-      container.add(this.scene.add.text(cx, py + PANEL_H - 56, `第 ${this.page + 1} / ${this.pages.length} 页`, {
-        fontSize: '26px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#6a4a2a',
+      const pageY = py + PANEL_H - 56;
+      container.add(this.scene.add.text(cx, pageY, `第 ${this.page + 1} / ${this.pages.length} 页`, {
+        fontSize: '28px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#6a4a2a',
       }).setOrigin(0.5));
-      container.add(UIFactory.button(this.scene, px + 120, py + PANEL_H - 56, '‹', '上一页', () => {
+      container.add(UIFactory.button(this.scene, px + 140, pageY, '‹', '上一页', () => {
         GameAudioManager.playSfx(this.scene, 'sfx_button');
         this.page = Math.max(0, this.page - 1);
         this.render();
-      }, { w: 180, h: 60, textStyle: BUTTON_STYLE }));
-      container.add(UIFactory.button(this.scene, px + PANEL_W - 120, py + PANEL_H - 56, '›', '下一页', () => {
+      }, { w: 200, h: 72, textStyle: BUTTON_STYLE }));
+      container.add(UIFactory.button(this.scene, px + PANEL_W - 140, pageY, '›', '下一页', () => {
         GameAudioManager.playSfx(this.scene, 'sfx_button');
         this.page = Math.min(this.pages.length - 1, this.page + 1);
         this.render();
-      }, { w: 180, h: 60, textStyle: BUTTON_STYLE }));
+      }, { w: 200, h: 72, textStyle: BUTTON_STYLE }));
     }
   }
 
@@ -163,15 +173,23 @@ export class DeckModal {
 
     const isRed = card.suit === 'heart' || card.suit === 'diamond';
     const nameColor = card.suit === null ? '#8a6a20' : (isRed ? '#a03020' : '#2a2018');
-    tile.add(this.scene.add.text(x, y - 11, cardDisplayName(card), {
+    // 牌名 28px（上行）+ 分数 26px（下行），均在 132×80 牌格内
+    tile.add(this.scene.add.text(x, y - 16, cardDisplayName(card), {
       fontSize: '28px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: nameColor,
       stroke: '#f5f0e2', strokeThickness: 1,
     }).setOrigin(0.5));
 
-    const sealName = card.seal ? SEAL_LABELS[card.seal] : '';
-    tile.add(this.scene.add.text(x, y + 20, `分 ${card.score}${sealName ? ` · ${sealName}印` : ''}`, {
-      fontSize: '20px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#5a4a30',
+    tile.add(this.scene.add.text(x, y + 19, `分 ${card.score}`, {
+      fontSize: '26px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#5a4a30',
     }).setOrigin(0.5));
+
+    // 四象印角标（单字，完整说明点击牌后在详情窗查看）
+    if (card.seal) {
+      tile.add(this.scene.add.text(x + CARD_W / 2 - 18, y - CARD_H / 2 + 20, SEAL_LABELS[card.seal].slice(0, 1), {
+        fontSize: '26px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#8a5a20',
+        stroke: '#fff8ec', strokeThickness: 2,
+      }).setOrigin(0.5));
+    }
 
     const zone = this.scene.add.zone(x, y, CARD_W, CARD_H).setInteractive({ cursor: 'pointer' });
     zone.on('pointerover', () => draw(0xf8f0dc, 0xc8a050));
@@ -191,8 +209,8 @@ export class DeckModal {
     const { width, height } = this.scene.scale;
     const cx = width / 2;
     const cy = height / 2;
-    const w = 460;
-    const h = 260;
+    const w = 480;
+    const h = 300;
     const px = cx - w / 2;
     const py = cy - h / 2;
 
@@ -221,30 +239,33 @@ export class DeckModal {
     const titleText = card.suit !== null
       ? `${SUIT_SYMBOLS[card.suit]} ${card.rankLabel}`
       : `${card.rankLabel} ${card.rank === 30 ? '大王' : '小王'}`;
-    container.add(this.scene.add.text(cx, py + 44, titleText, {
+    container.add(this.scene.add.text(cx, py + 48, titleText, {
       fontSize: '38px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: nameColor,
       stroke: '#f5f0e2', strokeThickness: 2,
     }).setOrigin(0.5));
 
-    container.add(this.scene.add.text(cx, py + 108, `分数：${card.score}`, {
+    container.add(this.scene.add.text(cx, py + 112, `分数：${card.score}`, {
       fontSize: '28px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#4a3a22',
     }).setOrigin(0.5));
 
     if (card.seal) {
-      container.add(UIFactory.wrappedText(this.scene, cx, py + 166, `【${SEAL_LABELS[card.seal]}】${SEAL_DESCRIPTIONS[card.seal]}`, {
-        fontSize: '26px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#7a4e1a',
+      container.add(UIFactory.wrappedText(this.scene, cx, py + 178, `【${SEAL_LABELS[card.seal]}】${SEAL_DESCRIPTIONS[card.seal]}`, {
+        fontSize: '28px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#7a4e1a',
         align: 'center',
       }, w - 80).setOrigin(0.5));
     } else {
-      container.add(this.scene.add.text(cx, py + 166, '（无四象印）', {
-        fontSize: '24px', fontFamily: FONT_FAMILY, color: '#7a6a50',
+      container.add(this.scene.add.text(cx, py + 178, '（无四象印）', {
+        fontSize: '28px', fontFamily: FONT_FAMILY, color: '#7a6a50',
       }).setOrigin(0.5));
     }
 
-    const closeText = this.scene.add.text(px + w - 34, py + 26, '✕', {
+    // 关闭按钮：72×72 热区
+    const closeX = px + w - 42;
+    const closeY = py + 40;
+    const closeText = this.scene.add.text(closeX, closeY, '✕', {
       fontSize: '34px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#6a4a2a',
     }).setOrigin(0.5);
-    const closeZone = this.scene.add.zone(px + w - 34, py + 26, 48, 48).setInteractive({ cursor: 'pointer' });
+    const closeZone = this.scene.add.zone(closeX, closeY, 72, 72).setInteractive({ cursor: 'pointer' });
     closeZone.on('pointerover', () => closeText.setColor('#2a1008'));
     closeZone.on('pointerout', () => closeText.setColor('#7a5a3a'));
     closeZone.on('pointerdown', () => this.closeInfo());

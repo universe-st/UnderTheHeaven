@@ -4,6 +4,20 @@ import { PLAYER_CHARACTERS, PLAYER_CHARACTER_LIST, ENEMY_CHARACTER_LIST } from '
 import { GameAudioManager } from '../utils/GameAudioManager';
 import { UIFactory } from '../utils/UIFactory';
 import { FONT_FAMILY, AVATAR_SOURCE_SIZE } from '../constants/Layout';
+import { addFilterMaskIfSupported } from '../utils/filterMask';
+
+/** 己方角色卡尺寸（3 列，卡宽 420 让 2 个技能名 26px 单行放得下） */
+const PLAYER_CARD_W = 420;
+const PLAYER_CARD_H = 110;
+const PLAYER_COLS = 3;
+const PLAYER_GAP_X = 30;
+const PLAYER_ROW_GAP = 16;
+/** 敌方角色卡尺寸（2 列，520 宽让技能说明 26px 截断后有足够展示长度） */
+const ENEMY_CARD_W = 520;
+const ENEMY_CARD_H = 100;
+const ENEMY_COLS = 2;
+const ENEMY_GAP_X = 40;
+const ENEMY_ROW_GAP = 14;
 
 export interface TestBattleConfig {
   selectedPlayerCharacterIds: PlayerCharacterId[];
@@ -126,7 +140,7 @@ export class TestSelectScene extends Phaser.Scene {
     this.createMaxCharacterCountControl(px, py, pw);
 
     this.playerCountText = this.add.text(w / 2, py + 24, '', {
-      fontSize: '26px',
+      fontSize: '28px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#ffdf80',
@@ -136,11 +150,11 @@ export class TestSelectScene extends Phaser.Scene {
     this.updatePlayerCountText();
 
     const playerIds: PlayerCharacterId[] = PLAYER_CHARACTER_LIST.map(c => c.id);
-    const cardW = 280;
-    const cardH = 110;
-    const gapX = 30;
-    const cols = 3;
-    const rowGap = 16;
+    const cardW = PLAYER_CARD_W;
+    const cardH = PLAYER_CARD_H;
+    const gapX = PLAYER_GAP_X;
+    const cols = PLAYER_COLS;
+    const rowGap = PLAYER_ROW_GAP;
     const rowHeight = cardH + rowGap;
     const totalRows = Math.ceil(playerIds.length / cols);
     const startX = px + (pw - cols * cardW - (cols - 1) * gapX) / 2 + cardW / 2;
@@ -158,9 +172,8 @@ export class TestSelectScene extends Phaser.Scene {
 
     const container = this.add.container(0, 0);
     container.enableFilters();
-    const maskFilter = container.filters!.internal.addMask(maskShape);
-    maskFilter.autoUpdate = false;
-    this.playerCardMaskFilter = maskFilter;
+    // Canvas 渲染器无 filters 时返回 null，按不裁剪降级（不抛错）
+    this.playerCardMaskFilter = addFilterMaskIfSupported(container, maskShape);
     this.playerCardContainer = container;
 
     const visibleRows = Math.floor(clipH / rowHeight);
@@ -173,27 +186,30 @@ export class TestSelectScene extends Phaser.Scene {
       const row = Math.floor(i / cols);
       const cx = startX + col * (cardW + gapX);
       const cy = clipY + row * rowHeight + cardH / 2 - this.playerCardScrollOffset;
+      // 只创建完整落在裁剪区内的行：Canvas 无 mask 时不会溢出面板，WebGL 下视觉一致
+      if (cy - cardH / 2 < clipY || cy + cardH / 2 > clipY + clipH) continue;
       this.createPlayerCard(cx, cy, cardW, cardH, playerIds[i]!, container);
     }
 
     if (canScroll) {
-      this.createPlayerScrollButtons(px + pw + 6, py + ph / 2, totalRows, visibleRows, rowHeight, container);
+      this.createPlayerScrollButtons(px + pw - 38, py + ph / 2, totalRows, visibleRows, rowHeight, container);
     }
   }
 
   private createMaxCharacterCountControl(px: number, py: number, pw: number): void {
     const lineY = py - 10;
-    const btnSize = 32;
-    const gap = 12;
-    const rightEdge = px + pw - 16;
+    const btnSize = 40;
+    const gap = 14;
+    const valueHalf = 22;
+    const rightEdge = px + pw - 24;
 
     const plusX = rightEdge - btnSize / 2;
-    const valueX = plusX - btnSize / 2 - gap - 16;
-    const minusX = valueX - 16 - gap - btnSize / 2;
+    const valueX = plusX - btnSize / 2 - gap - valueHalf;
+    const minusX = valueX - valueHalf - gap - btnSize / 2;
     const labelRightX = minusX - btnSize / 2 - gap;
 
     this.add.text(labelRightX, lineY + 4, '最大角色数', {
-      fontSize: '26px',
+      fontSize: '28px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#ffdf80',
@@ -212,12 +228,13 @@ export class TestSelectScene extends Phaser.Scene {
       };
       draw(false);
       this.add.text(x, lineY, label, {
-        fontSize: '28px',
+        fontSize: '32px',
         fontFamily: FONT_FAMILY,
         fontStyle: 'bold',
         color: '#ffe9b0',
       }).setOrigin(0.5);
-      const zone = this.add.zone(x, lineY, btnSize + 8, btnSize + 8).setInteractive({ cursor: 'pointer' });
+      // 透明热区 72×72（视觉按钮 40×40，满足触控基线）
+      const zone = this.add.zone(x, lineY, 72, 72).setInteractive({ cursor: 'pointer' });
       zone.on('pointerover', () => draw(true));
       zone.on('pointerout', () => draw(false));
       zone.on('pointerdown', () => {
@@ -237,7 +254,7 @@ export class TestSelectScene extends Phaser.Scene {
     createStepBtn(plusX, '+', 1);
 
     this.maxCountValueText = this.add.text(valueX, lineY, `${this.maxPlayerCharacterCount}`, {
-      fontSize: '28px',
+      fontSize: '30px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#ffe9b0',
@@ -303,8 +320,8 @@ export class TestSelectScene extends Phaser.Scene {
     charImg.setScale(imgScale);
 
     const textOffsetX = 55;
-    const nameTxt = this.add.text(cx + textOffsetX - 10, cy - 20, char.name, {
-      fontSize: '32px',
+    const nameTxt = this.add.text(cx + textOffsetX - 10, cy - 22, char.name, {
+      fontSize: '34px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: isSelected ? '#ffe9b0' : '#e0b878',
@@ -313,8 +330,8 @@ export class TestSelectScene extends Phaser.Scene {
     }).setOrigin(0.5).setData('_nameText', true);
 
     const abilitiesStr = char.abilities.filter(a => !a.hidden).map(a => a.name).join(' · ');
-    const abiTxt = this.add.text(cx + textOffsetX - 10, cy + 18, abilitiesStr, {
-      fontSize: '20px',
+    const abiTxt = this.add.text(cx + textOffsetX - 10, cy + 21, abilitiesStr, {
+      fontSize: '26px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#d8a860',
@@ -358,7 +375,8 @@ export class TestSelectScene extends Phaser.Scene {
     onScroll: () => void,
     onStateUpdate: (rowHeight: number, maxScroll: number) => void,
   ): { upBtn: Phaser.GameObjects.Container; downBtn: Phaser.GameObjects.Container } {
-    const btnSize = 48;
+    const btnSize = 56;
+    const zoneSize = 72;
     const btnX = panelRight;
     const maxScroll = Math.max(0, (totalRows - visibleRows) * rowHeight);
 
@@ -377,14 +395,15 @@ export class TestSelectScene extends Phaser.Scene {
       c.add(bg);
 
       const txt = this.add.text(0, 0, label, {
-        fontSize: '28px',
+        fontSize: '32px',
         fontFamily: FONT_FAMILY,
         fontStyle: 'bold',
         color: '#ffe9b0',
       }).setOrigin(0.5);
       c.add(txt);
 
-      const zone = this.add.zone(btnX, y, btnSize + 8, btnSize + 8).setInteractive({ cursor: 'pointer' });
+      // 透明热区 72×72 作为容器子元素：随容器的 alpha/交互状态一起更新
+      const zone = this.add.zone(0, 0, zoneSize, zoneSize).setInteractive({ cursor: 'pointer' });
       zone.on('pointerover', () => drawBg(true));
       zone.on('pointerout', () => drawBg(false));
       zone.on('pointerdown', () => {
@@ -395,12 +414,14 @@ export class TestSelectScene extends Phaser.Scene {
         onScroll();
         onStateUpdate(rowHeight, maxScroll);
       });
+      c.add(zone);
 
       return c;
     };
 
-    const upBtn = createArrowBtn(centerY - btnSize / 2 - 4, '▲', 'up');
-    const downBtn = createArrowBtn(centerY + btnSize / 2 + 4, '▼', 'down');
+    // 上下按钮中心距 88px → 两个 72px 热区之间留 16px 间隙
+    const upBtn = createArrowBtn(centerY - 44, '▲', 'up');
+    const downBtn = createArrowBtn(centerY + 44, '▼', 'down');
     onStateUpdate(rowHeight, maxScroll);
     return { upBtn, downBtn };
   }
@@ -426,14 +447,15 @@ export class TestSelectScene extends Phaser.Scene {
     const px = 80;
     const py = 180;
     const pw = width - 160;
-    const cardW = 280;
-    const cardH = 110;
-    const gapX = 30;
-    const cols = 3;
-    const rowGap = 16;
+    const cardW = PLAYER_CARD_W;
+    const cardH = PLAYER_CARD_H;
+    const gapX = PLAYER_GAP_X;
+    const cols = PLAYER_COLS;
+    const rowGap = PLAYER_ROW_GAP;
     const rowHeight = cardH + rowGap;
     const startX = px + (pw - cols * cardW - (cols - 1) * gapX) / 2 + cardW / 2;
     const clipY = py + 42;
+    const clipH = 200 - 48;
     const playerIds: PlayerCharacterId[] = PLAYER_CHARACTER_LIST.map(c => c.id);
 
     const children = cardContainer.list;
@@ -446,6 +468,7 @@ export class TestSelectScene extends Phaser.Scene {
       const row = Math.floor(i / cols);
       const cx = startX + col * (cardW + gapX);
       const cy = clipY + row * rowHeight + cardH / 2 - this.playerCardScrollOffset;
+      if (cy - cardH / 2 < clipY || cy + cardH / 2 > clipY + clipH) continue;
       this.createPlayerCard(cx, cy, cardW, cardH, playerIds[i]!, cardContainer);
     }
   }
@@ -509,14 +532,15 @@ export class TestSelectScene extends Phaser.Scene {
     const px = 80;
     const py = 420;
     const pw = width - 160;
-    const cardW = 360;
-    const cardH = 100;
-    const gapX = 50;
-    const cols = 2;
-    const rowGap = 14;
+    const cardW = ENEMY_CARD_W;
+    const cardH = ENEMY_CARD_H;
+    const gapX = ENEMY_GAP_X;
+    const cols = ENEMY_COLS;
+    const rowGap = ENEMY_ROW_GAP;
     const rowHeight = cardH + rowGap;
     const startX = px + (pw - cols * cardW - (cols - 1) * gapX) / 2 + cardW / 2;
     const clipY = py + 42;
+    const clipH = 170 - 48;
     const enemies = ENEMY_CHARACTER_LIST;
 
     const children = cardContainer.list;
@@ -529,6 +553,7 @@ export class TestSelectScene extends Phaser.Scene {
       const row = Math.floor(i / cols);
       const cx = startX + col * (cardW + gapX);
       const cy = clipY + row * rowHeight + cardH / 2 - this.enemyCardScrollOffset;
+      if (cy - cardH / 2 < clipY || cy + cardH / 2 > clipY + clipH) continue;
       this.createEnemyCard(cx, cy, cardW, cardH, enemies[i]!.id, cardContainer);
     }
   }
@@ -564,11 +589,11 @@ export class TestSelectScene extends Phaser.Scene {
     this.drawPanelBg(px, py, pw, ph, '敌方角色');
 
     const enemies = ENEMY_CHARACTER_LIST;
-    const cardW = 360;
-    const cardH = 100;
-    const gapX = 50;
-    const cols = 2;
-    const rowGap = 14;
+    const cardW = ENEMY_CARD_W;
+    const cardH = ENEMY_CARD_H;
+    const gapX = ENEMY_GAP_X;
+    const cols = ENEMY_COLS;
+    const rowGap = ENEMY_ROW_GAP;
     const rowHeight = cardH + rowGap;
     const totalRows = Math.ceil(enemies.length / cols);
     const startX = px + (pw - cols * cardW - (cols - 1) * gapX) / 2 + cardW / 2;
@@ -586,9 +611,8 @@ export class TestSelectScene extends Phaser.Scene {
 
     const container = this.add.container(0, 0);
     container.enableFilters();
-    const maskFilter = container.filters!.internal.addMask(maskShape);
-    maskFilter.autoUpdate = false;
-    this.enemyCardMaskFilter = maskFilter;
+    // Canvas 渲染器无 filters 时返回 null，按不裁剪降级（不抛错）
+    this.enemyCardMaskFilter = addFilterMaskIfSupported(container, maskShape);
     this.enemyCardContainer = container;
 
     const visibleRows = Math.floor(clipH / rowHeight);
@@ -601,11 +625,13 @@ export class TestSelectScene extends Phaser.Scene {
       const row = Math.floor(i / cols);
       const cx = startX + col * (cardW + gapX);
       const cy = clipY + row * rowHeight + cardH / 2 - this.enemyCardScrollOffset;
+      // 只创建完整落在裁剪区内的行：Canvas 无 mask 时不会溢出面板，WebGL 下视觉一致
+      if (cy - cardH / 2 < clipY || cy + cardH / 2 > clipY + clipH) continue;
       this.createEnemyCard(cx, cy, cardW, cardH, enemies[i]!.id, container);
     }
 
     if (canScroll) {
-      this.createEnemyScrollButtons(px + pw + 6, py + ph / 2, totalRows, visibleRows, rowHeight, container);
+      this.createEnemyScrollButtons(px + pw - 38, py + ph / 2, totalRows, visibleRows, rowHeight, container);
     }
   }
 
@@ -631,8 +657,8 @@ export class TestSelectScene extends Phaser.Scene {
     };
     draw(isSelected, false);
 
-    const nameTxt = this.add.text(cx, cy - 20, char.name, {
-      fontSize: '32px',
+    const nameTxt = this.add.text(cx, cy - 28, char.name, {
+      fontSize: '34px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: isSelected ? '#ffe9b0' : '#e0b878',
@@ -640,34 +666,27 @@ export class TestSelectScene extends Phaser.Scene {
       strokeThickness: 2,
     }).setOrigin(0.5);
 
-    let abiNameTxt: Phaser.GameObjects.Text | null = null;
-    let abiDescTxt: Phaser.GameObjects.Text | null = null;
+    let abiTxt: Phaser.GameObjects.Text | null = null;
 
     if (char.abilities.length > 0) {
-      abiNameTxt = this.add.text(cx, cy + 8, char.abilities[0]!.name, {
-        fontSize: '24px',
+      // 技能名 + 描述合并为一行 26px，超宽按实际字宽截断并加「…」，不再用 20px 小字
+      const first = char.abilities[0]!;
+      const fullText = `【${first.name}】${first.description}`;
+      const fitStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+        fontSize: '26px',
         fontFamily: FONT_FAMILY,
-        fontStyle: 'bold',
-        color: '#d8a860',
-        stroke: '#1a0800',
-        strokeThickness: 2,
-      }).setOrigin(0.5);
-
-      abiDescTxt = this.add.text(cx, cy + 34, char.abilities[0]!.description, {
-        fontSize: '20px',
-        fontFamily: FONT_FAMILY,
-        color: '#c8a878',
+        color: '#d8b888',
         stroke: '#1a0800',
         strokeThickness: 1,
-      }).setOrigin(0.5);
+      };
+      abiTxt = this.fitSingleLineText(cx, cy + 27, fullText, fitStyle, cardW - 36);
     }
 
     const zone = this.add.zone(cx, cy, cardW, cardH).setInteractive({ cursor: 'pointer' });
 
     if (parent) {
       const children = [gfx, nameTxt, zone];
-      if (abiNameTxt) children.push(abiNameTxt);
-      if (abiDescTxt) children.push(abiDescTxt);
+      if (abiTxt) children.push(abiTxt);
       parent.add(children);
     }
 
@@ -739,7 +758,7 @@ export class TestSelectScene extends Phaser.Scene {
       strokeThickness: 2,
     }).setOrigin(0, 0.5);
 
-    const btnSize = 48;
+    const btnSize = 56;
     const valueOffset = 120;
 
     const minusBtnX = centerX - valueOffset;
@@ -766,7 +785,8 @@ export class TestSelectScene extends Phaser.Scene {
         strokeThickness: 2,
       }).setOrigin(0.5);
 
-      const zone = this.add.zone(x, rowY, btnSize + 8, btnSize + 8).setInteractive({ cursor: 'pointer' });
+      // 透明热区 72×72（视觉按钮 56×56）
+      const zone = this.add.zone(x, rowY, 72, 72).setInteractive({ cursor: 'pointer' });
       zone.on('pointerover', () => draw(true));
       zone.on('pointerout', () => draw(false));
 
@@ -837,7 +857,7 @@ export class TestSelectScene extends Phaser.Scene {
 
   private createStartButton(w: number, _h: number): void {
     const btnW = 340;
-    const btnH = 72;
+    const btnH = 80;
     const btnX = w / 2;
     const btnY = 900;
 
@@ -863,7 +883,7 @@ export class TestSelectScene extends Phaser.Scene {
     drawNormal();
 
     this.add.text(btnX, btnY, '▶  开 始 战 斗', {
-      fontSize: '34px',
+      fontSize: '38px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#ffe9b0',
@@ -903,5 +923,26 @@ export class TestSelectScene extends Phaser.Scene {
         child.destroy();
       }
     }
+  }
+
+  /**
+   * 单行文本自适应：字号保持不变，超过 maxWidth 时按实际测量宽度截断并追加「…」，
+   * 避免中文说明在固定宽度卡片里横向溢出（也避免用缩小字号解决溢出）。
+   */
+  private fitSingleLineText(
+    x: number,
+    y: number,
+    text: string,
+    style: Phaser.Types.GameObjects.Text.TextStyle,
+    maxWidth: number,
+  ): Phaser.GameObjects.Text {
+    const label = this.add.text(x, y, text, style).setOrigin(0.5);
+    if (label.width <= maxWidth) return label;
+    let cut = text;
+    while (cut.length > 1 && label.width > maxWidth) {
+      cut = cut.slice(0, -1);
+      label.setText(`${cut}…`);
+    }
+    return label;
   }
 }

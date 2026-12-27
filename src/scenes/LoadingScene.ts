@@ -145,6 +145,9 @@ export class LoadingScene extends Phaser.Scene {
 
     // 地图节点图标（古风水墨风格）
     this.load.image('node_normal', 'nodes/node_normal.png');
+    // 地图专用：墨色普通节点图标在深色节点圆底上几乎不可见，使用暖金版（教程浅纸底仍用原图）
+    this.load.image('node_normal_gold', 'nodes/node_normal_gold.png');
+    this.load.image('node_rest', 'nodes/node_rest.png');
     this.load.image('node_elite', 'nodes/node_elite.png');
     this.load.image('node_boss', 'nodes/node_boss.png');
     this.load.image('node_shop', 'nodes/node_shop.png');

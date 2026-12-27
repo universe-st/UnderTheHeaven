@@ -53,6 +53,8 @@ export class ActiveSkillManager {
   private onRefillPlayerHand: () => Promise<void>;
   /** 主动技阶段进入/离开回调（用于战斗卜辞栏「使用」可用性联动） */
   private onBuciActivePhaseChange: ((active: boolean) => void) | null;
+  /** 同步重入锁：从点击到技能收尾完成前只允许一次执行 */
+  private executing = false;
 
   constructor(
     host: ActiveSkillHost & Phaser.Scene,
@@ -266,7 +268,7 @@ export class ActiveSkillManager {
 
     const skillZone = this.host.add.zone(0, 0, 250, 80).setInteractive({ cursor: 'pointer' });
     skillZone.on('pointerdown', () => {
-      void this.onSkillClick();
+      void this.onSkillClick().catch((error) => console.error('[ActiveSkillManager] 主动技点击处理异常：', error));
     });
     this.host.btnSkill.add(skillZone);
 
@@ -333,6 +335,8 @@ export class ActiveSkillManager {
   }
 
   async onSkillClick(): Promise<void> {
+    // 仅玩家出牌阶段可发动；双击/连点或终局后的第二次调用直接忽略
+    if (this.host.phase !== 'player_init' || this.executing) return;
     if (!this.host.currentActiveSkillId) return;
     const skill = this.host.activeSkills.find(s => s.id === this.host.currentActiveSkillId);
     if (!skill) return;
@@ -349,81 +353,112 @@ export class ActiveSkillManager {
           && !isCharacterSkillSuppressed(this.host.playerCharacterIds, skill.ownerCharacterId));
     if (!usable) return;
 
+    this.executing = true;
     // 主动技发动中：退出主动技阶段（战斗卜辞栏「使用」不可用）
     this.notifyBuciActivePhase(false);
 
     const prevPhase = this.host.phase;
-    this.host.phase = 'animating';
-    this.host.updateUIForPhase();
+    try {
+      this.host.phase = 'animating';
+      this.host.updateUIForPhase();
 
-    for (const idx of this.host.selectedIndices) {
-      const cardObj = this.host.cardObjects.find(c => c.getData('cardIndex') === idx);
-      if (cardObj) {
-        this.host.tweens.killTweensOf(cardObj);
-        const glowG = cardObj.getData('_glowG') as Phaser.GameObjects.Graphics | undefined;
-        if (glowG) {
-          this.host.tweens.killTweensOf(glowG);
+      for (const idx of this.host.selectedIndices) {
+        const cardObj = this.host.cardObjects.find(c => c.getData('cardIndex') === idx);
+        if (cardObj) {
+          this.host.tweens.killTweensOf(cardObj);
+          const glowG = cardObj.getData('_glowG') as Phaser.GameObjects.Graphics | undefined;
+          if (glowG) {
+            this.host.tweens.killTweensOf(glowG);
+          }
         }
       }
+
+      GameAudioManager.playSfx(this.scene, 'sfx_skill_trigger');
+      await this.slotManager.glowOn(skill.ownerCharacterId);
+      await this.slotManager.moveToFront(skill.ownerCharacterId);
+      await this.slotManager.shakeAndPulse(skill.ownerCharacterId);
+
+      if (skill.dialogLines && skill.dialogLines.length > 0) {
+        const line = skill.dialogLines[Math.floor(Math.random() * skill.dialogLines.length)]!;
+        this.slotManager.showDialog(skill.ownerCharacterId, line);
+      }
+
+      await skill.execute(this.host, selected);
+
+      const used = this.host.activeSkillUseCounts.get(skill.id) ?? 0;
+      this.host.activeSkillUseCounts.set(skill.id, used + 1);
+
+      await this.slotManager.glowOff(skill.ownerCharacterId);
+      await this.slotManager.restoreSlot(skill.ownerCharacterId);
+
+      // 主动技在 execute 内直接击杀敌人（如项羽破釜）时，不再重启回合或触发 AI 行动
+      if (this.isGameOver()) return;
+
+      // 严嵩「结党」新效果：其它玩家角色发动主动技后，若严嵩在最后一个站位，移到最前面
+      // 能执行到这里都通过了 usable 的 isCharacterSkillSuppressed 检查，是成功发动的主动技
+      if (shouldYanSongMoveToFront(this.host.playerCharacterIds, skill.ownerCharacterId)) {
+        await this.slotManager.moveToFront('yansong');
+      }
+      if (this.isGameOver()) return;
+
+      const playerHand = this.host.battle.player.hand;
+
+      if (playerHand.length === 0) {
+        this.host.battle.lastPlay = null;
+        // 摸满玩家手牌（公共事件）：补满 + 渲染 + 广播 ON_HAND_REFILLED
+        // （孙膑「减灶」/姜尚「辅王」等「摸满手牌后」技能照常触发）
+        await this.onRefillPlayerHand();
+        await this.cardDisplay.fadeOutCenterCardsAsync();
+        this.host.battle.turnHolder = 'enemy';
+        this.host.phase = 'ai_init';
+        this.host.resetActiveSkillUses();
+        this.host.updateUIForPhase();
+        this.host.respondChainDepth = 0;
+        await this.onAiInitiatePlay();
+        return;
+      }
+
+      if (prevPhase === 'player_init') {
+        this.host.battle.turnHolder = 'player';
+        this.host.phase = 'player_init';
+        this.host.updateUIForPhase();
+      } else {
+        this.host.battle.lastPlay = null;
+        this.host.battle.turnHolder = 'enemy';
+        this.host.phase = 'ai_init';
+        this.host.resetActiveSkillUses();
+        this.host.updateUIForPhase();
+        this.host.respondChainDepth = 0;
+        await this.onAiInitiatePlay();
+        return;
+      }
+    } catch (error) {
+      // 任何异常都不能让战斗永久锁在 animating：尽力收尾并恢复可操作阶段
+      console.error('[ActiveSkillManager] 主动技执行失败：', error);
+      try { await this.slotManager.glowOff(skill.ownerCharacterId); } catch { /* best-effort */ }
+      try { await this.slotManager.restoreSlot(skill.ownerCharacterId); } catch { /* best-effort */ }
+      if (!this.isGameOver()) {
+        this.host.battle.turnHolder = 'player';
+        this.host.phase = prevPhase;
+        this.host.updateUIForPhase();
+      }
+    } finally {
+      this.executing = false;
+      if (this.isAnimating()) {
+        this.host.battle.turnHolder = 'player';
+        this.host.phase = prevPhase;
+        this.host.updateUIForPhase();
+      }
     }
+  }
 
-    GameAudioManager.playSfx(this.scene, 'sfx_skill_trigger');
-    await this.slotManager.glowOn(skill.ownerCharacterId);
-    await this.slotManager.moveToFront(skill.ownerCharacterId);
-    await this.slotManager.shakeAndPulse(skill.ownerCharacterId);
+  /** 异步阶段后读取真实 phase（辅助方法避免 TS 对赋值后的过窄类型推断） */
+  private isGameOver(): boolean {
+    return this.host.phase === 'game_over';
+  }
 
-    if (skill.dialogLines && skill.dialogLines.length > 0) {
-      const line = skill.dialogLines[Math.floor(Math.random() * skill.dialogLines.length)]!;
-      this.slotManager.showDialog(skill.ownerCharacterId, line);
-    }
-
-    await skill.execute(this.host, selected);
-
-    const used = this.host.activeSkillUseCounts.get(skill.id) ?? 0;
-    this.host.activeSkillUseCounts.set(skill.id, used + 1);
-
-    await this.slotManager.glowOff(skill.ownerCharacterId);
-    await this.slotManager.restoreSlot(skill.ownerCharacterId);
-
-    // 严嵩「结党」新效果：其它玩家角色发动主动技后，若严嵩在最后一个站位，移到最前面
-    // 能执行到这里都通过了 usable 的 isCharacterSkillSuppressed 检查，是成功发动的主动技
-    if (shouldYanSongMoveToFront(this.host.playerCharacterIds, skill.ownerCharacterId)) {
-      await this.slotManager.moveToFront('yansong');
-    }
-
-    const playerHand = this.host.battle.player.hand;
-
-    if (playerHand.length === 0) {
-      this.host.battle.lastPlay = null;
-      // 摸满玩家手牌（公共事件）：补满 + 渲染 + 广播 ON_HAND_REFILLED
-      // （孙膑「减灶」/姜尚「辅王」等「摸满手牌后」技能照常触发）
-      await this.onRefillPlayerHand();
-      await this.cardDisplay.fadeOutCenterCardsAsync();
-      this.host.battle.turnHolder = 'enemy';
-      this.host.phase = 'ai_init';
-      this.host.resetActiveSkillUses();
-      this.host.updateUIForPhase();
-      this.host.respondChainDepth = 0;
-      await this.onAiInitiatePlay();
-      return;
-    }
-
-    const isInit = prevPhase === 'player_init';
-    if (isInit) {
-      this.host.battle.turnHolder = 'player';
-      this.host.phase = 'player_init';
-    } else {
-      this.host.battle.lastPlay = null;
-      this.host.battle.turnHolder = 'enemy';
-      this.host.phase = 'ai_init';
-      this.host.resetActiveSkillUses();
-      this.host.updateUIForPhase();
-      this.host.respondChainDepth = 0;
-      await this.onAiInitiatePlay();
-      return;
-    }
-
-    this.host.updateUIForPhase();
+  private isAnimating(): boolean {
+    return this.host.phase === 'animating';
   }
 
   updateButtonLayout(): void {

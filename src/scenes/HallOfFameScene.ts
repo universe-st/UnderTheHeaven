@@ -3,10 +3,14 @@ import { PLAYER_CHARACTER_LIST } from '../models/Character';
 import type { PlayerCharacter, CharacterAbility } from '../models/Character';
 import { GameAudioManager } from '../utils/GameAudioManager';
 import { UIFactory } from '../utils/UIFactory';
+import { addFilterMaskIfSupported } from '../utils/filterMask';
+import { getSafeInsets } from '../utils/SafeArea';
+import type { SafeInsets } from '../utils/SafeArea';
+import { buildHallOverview, computeScrollBarGeometry } from '../utils/resultPresentation';
+import type { ScrollBarGeometry } from '../utils/resultPresentation';
 import {
   FONT_FAMILY, AVATAR_SOURCE_SIZE,
   DEPTH_OVERLAY,
-  HALL_OF_FAME_CLOSE_DISPLAY,
 } from '../constants/Layout';
 
 /** 朝代分组展示顺序（按历史时间先后），未列出的朝代归最后 */
@@ -43,6 +47,12 @@ const INERTIA_STOP = 50;
 /** 松手时滑动速度高于该值（px/s）才启动惯性 */
 const INERTIA_KICK = 200;
 
+// ── 返回键 / 收录概览 / 滚动进度条（2400×1080 基准，左/右缘贴合安全区） ──
+const BACK_BUTTON_W = 300;
+const BACK_BUTTON_H = 76;
+const OVERVIEW_PILL_H = 64;
+const SCROLLBAR_W = 10;
+
 export class HallOfFameScene extends Phaser.Scene {
   private scrollOffset = 0;
   private maxScroll = 0;
@@ -60,6 +70,16 @@ export class HallOfFameScene extends Phaser.Scene {
   private moveSamples: Array<{ t: number; y: number }> = [];
   private downChar: PlayerCharacter | null = null;
   private cardZoneToChar = new Map<Phaser.GameObjects.Zone, PlayerCharacter>();
+
+  // ── 滚动进度条 / 滚动提示 / 内容高度（新增视觉，resetSceneState 清理） ──
+  private scrollbarGfx: Phaser.GameObjects.Graphics | null = null;
+  private scrollHintText: Phaser.GameObjects.Text | null = null;
+  private contentHeight = 0;
+  private scrollbarViewport = 0;
+  private scrollbarTrackX = 0;
+  private scrollbarTrackTop = 0;
+  private scrollbarTrackH = 0;
+  private scrollbarTrackW = SCROLLBAR_W;
 
   constructor() {
     super({ key: 'HallOfFameScene' });
@@ -83,6 +103,16 @@ export class HallOfFameScene extends Phaser.Scene {
     this.moveSamples = [];
     this.downChar = null;
     this.cardZoneToChar.clear();
+    this.scrollbarGfx?.destroy();
+    this.scrollbarGfx = null;
+    this.scrollHintText?.destroy();
+    this.scrollHintText = null;
+    this.contentHeight = 0;
+    this.scrollbarViewport = 0;
+    this.scrollbarTrackX = 0;
+    this.scrollbarTrackTop = 0;
+    this.scrollbarTrackH = 0;
+    this.scrollbarTrackW = SCROLLBAR_W;
     this.tweens.killAll();
   }
 
@@ -97,10 +127,15 @@ export class HallOfFameScene extends Phaser.Scene {
 
     this.createTitle(cx);
 
-    // 左上角「关闭」按钮（古风图标，返回主菜单）
-    this.createCloseButton(70, 70);
+    const insets = getSafeInsets();
+    // 左上角文字返回按钮（300×76，落在安全区内，不遮挡标题框）
+    this.createBackButton(insets);
+    // 右上角收录概览 pill（返回 pill 底边 y 供滚动提示定位）
+    const overviewBottom = this.createOverviewPill(insets, width);
 
     this.createGroupedGrid();
+    this.createScrollbar(insets);
+    this.createScrollHint(insets, width, overviewBottom);
 
     this.setupScrollInput();
 
@@ -162,7 +197,7 @@ export class HallOfFameScene extends Phaser.Scene {
     ], true);
 
     this.add.text(cx, titleY + 48, '天下英杰，尽入此堂', {
-      fontSize: '26px',
+      fontSize: '28px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#d0a860',
@@ -230,13 +265,13 @@ export class HallOfFameScene extends Phaser.Scene {
 
     const container = this.add.container(0, 0);
     container.enableFilters();
-    const maskFilter = container.filters!.internal.addMask(maskShape);
-    maskFilter.autoUpdate = false;
-    this.maskFilter = maskFilter;
+    // Canvas 渲染器无 filters 时返回 null，按不裁剪降级（不抛错）
+    this.maskFilter = addFilterMaskIfSupported(container, maskShape);
     this.contentContainer = container;
 
     this.maxScroll = Math.max(0, totalH - clipH);
     this.scrollOffset = 0;
+    this.contentHeight = totalH;
 
     const gridStartX = clipX + (clipW - (COLS * CARD_W + (COLS - 1) * COL_GAP)) / 2;
     let y = clipY + 24;
@@ -360,7 +395,7 @@ export class HallOfFameScene extends Phaser.Scene {
     }).setOrigin(0.5));
 
     card.add(this.add.text(0, 100, `◆ ${char.dynasty} ◆`, {
-      fontSize: '24px',
+      fontSize: '28px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#d0a860',
@@ -471,26 +506,58 @@ export class HallOfFameScene extends Phaser.Scene {
 
   private applyScroll(): void {
     if (this.contentContainer) this.contentContainer.setY(-this.scrollOffset);
+    this.refreshScrollbar();
   }
 
-  private createCloseButton(x: number, y: number): void {
-    const size = 76;
+  /**
+   * 左上返回键的矩形：左缘/上缘贴合安全区（基准 left≥64 / top≥36），
+   * 同时限制在内容区上方（底边 ≤ CONTENT_TOP-24），极端安全区下也不压内容。
+   * 2400×1080 基准：x∈[64,364]、y∈[36,112]。
+   */
+  private getBackButtonRect(insets: SafeInsets): { x: number; y: number; w: number; h: number } {
+    const w = BACK_BUTTON_W;
+    const h = BACK_BUTTON_H;
+    const x = Math.max(64, insets.left);
+    const y = Math.min(Math.max(36, insets.top), CONTENT_TOP - 24 - h);
+    return { x, y, w, h };
+  }
+
+  /**
+   * 左上角文字返回按钮「‹ 返回主菜单」：暖金文字 + 深檀底 + 金边，
+   * 300×76 整体可点（≥72×72 热区）。悬停提亮；点击保留音效、淡出、停止 BGM 后回主菜单。
+   */
+  private createBackButton(insets: SafeInsets): void {
+    const rect = this.getBackButtonRect(insets);
+    const cx = rect.x + rect.w / 2;
+    const cy = rect.y + rect.h / 2;
+
     const gfx = this.add.graphics();
     const draw = (hover: boolean) => {
       gfx.clear();
-      gfx.fillStyle(hover ? 0x3a2010 : 0x2a1508, 0.92);
-      gfx.fillCircle(x, y, size / 2);
-      gfx.lineStyle(hover ? 2.5 : 1.5, hover ? 0xe8d5a3 : 0xc8a050, 0.9);
-      gfx.strokeCircle(x, y, size / 2);
+      gfx.fillStyle(hover ? 0x4a2814 : 0x2a1508, 0.94);
+      gfx.fillRoundedRect(rect.x, rect.y, rect.w, rect.h, 10);
+      gfx.lineStyle(1, 0xd4a843, 0.35);
+      gfx.strokeRoundedRect(rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 8, 7);
+      gfx.lineStyle(hover ? 2.5 : 1.5, hover ? 0xf0d9a0 : 0xc8a050, hover ? 1 : 0.85);
+      gfx.strokeRoundedRect(rect.x, rect.y, rect.w, rect.h, 10);
+      // 左侧金饰条（纯装饰，不参与点击判定）
+      gfx.fillStyle(0xd4a843, 0.8);
+      gfx.fillRoundedRect(rect.x + 16, rect.y + 18, 4, rect.h - 36, 2);
     };
     draw(false);
 
-    const icon = this.add.image(x, y, 'icon_hall_of_fame_close');
-    icon.setScale(HALL_OF_FAME_CLOSE_DISPLAY / icon.width);
+    const label = this.add.text(cx + 6, cy, '‹ 返回主菜单', {
+      fontSize: '32px',
+      fontFamily: FONT_FAMILY,
+      fontStyle: 'bold',
+      color: '#ffe9b0',
+      stroke: '#2a1008',
+      strokeThickness: 3,
+    }).setOrigin(0.5);
 
-    const zone = this.add.zone(x, y, size + 16, size + 16).setInteractive({ cursor: 'pointer' });
-    zone.on('pointerover', () => draw(true));
-    zone.on('pointerout', () => draw(false));
+    const zone = this.add.zone(cx, cy, rect.w, rect.h).setInteractive({ cursor: 'pointer' });
+    zone.on('pointerover', () => { draw(true); label.setColor('#fff4d6'); });
+    zone.on('pointerout', () => { draw(false); label.setColor('#ffe9b0'); });
     zone.on('pointerdown', () => {
       GameAudioManager.playSfx(this, 'sfx_button');
       GameAudioManager.stopBgm(this);
@@ -499,6 +566,135 @@ export class HallOfFameScene extends Phaser.Scene {
         this.scene.start('MenuScene');
       });
     });
+  }
+
+  /**
+   * 右上角收录概览 pill：`已收录 N 位人杰 · M 个朝代`（N/M 由 PLAYER_CHARACTER_LIST 计算）。
+   * 2400×1080 基准：y∈[48,112]，右缘 x=2300（2100 以外），与标题框（右缘 1530）、
+   * 内容区（顶 200）均不重叠。返回键下方另有低对比辅助文字「共 N 位 · 点击卡面阅小传」。
+   * @returns pill 底边 y（供滚动提示定位）
+   */
+  private createOverviewPill(insets: SafeInsets, width: number): number {
+    const overview = buildHallOverview(PLAYER_CHARACTER_LIST);
+    const label = this.add.text(0, 0, overview.text, {
+      fontSize: '28px',
+      fontFamily: FONT_FAMILY,
+      fontStyle: 'bold',
+      color: '#f2e6c8',
+      stroke: '#1a0800',
+      strokeThickness: 2,
+    }).setOrigin(0, 0.5);
+
+    const pillW = Math.ceil(label.width) + 84;
+    const pillH = OVERVIEW_PILL_H;
+    const rightEdge = Math.min(CONTENT_RIGHT, width - Math.max(64, insets.right) - 12);
+    const x0 = rightEdge - pillW;
+    const y0 = Math.min(Math.max(36, insets.top) + 12, CONTENT_TOP - 24 - pillH);
+    const cy = y0 + pillH / 2;
+
+    const gfx = this.add.graphics();
+    gfx.fillStyle(0x2a1407, 0.9);
+    gfx.fillRoundedRect(x0, y0, pillW, pillH, pillH / 2);
+    gfx.lineStyle(1.5, 0xc8a050, 0.75);
+    gfx.strokeRoundedRect(x0, y0, pillW, pillH, pillH / 2);
+    gfx.lineStyle(1, 0xd4a843, 0.3);
+    gfx.strokeRoundedRect(x0 + 4, y0 + 4, pillW - 8, pillH - 8, pillH / 2 - 4);
+    // 左侧小金印（菱形）
+    gfx.fillStyle(0xd4a843, 0.9);
+    gfx.fillPoints([
+      new Phaser.Math.Vector2(x0 + 34 - 7, cy),
+      new Phaser.Math.Vector2(x0 + 34, cy - 7),
+      new Phaser.Math.Vector2(x0 + 34 + 7, cy),
+      new Phaser.Math.Vector2(x0 + 34, cy + 7),
+    ], true);
+    // pill 底板 Graphics 在 label 之后创建，需显式抬高文字层级，避免底板半透明填充把文字压暗。
+    label.setPosition(x0 + 56, cy).setDepth(1);
+
+    // 返回键下方辅助文字（26px 低对比）：人数 + 点击卡面提示
+    const back = this.getBackButtonRect(insets);
+    this.add.text(back.x + 2, back.y + back.h + 28, `共 ${overview.count} 位 · 点击卡面阅小传`, {
+      fontSize: '26px',
+      fontFamily: FONT_FAMILY,
+      color: '#c8a050',
+      stroke: '#1a0800',
+      strokeThickness: 2,
+    }).setOrigin(0, 0.5).setAlpha(0.85);
+
+    return y0 + pillH;
+  }
+
+  // ═══════════════════════════════════════════════
+  //  滚动进度条（细轨道 + 金色滑块）与滚动提示
+  // ═══════════════════════════════════════════════
+
+  /**
+   * 进度条轨道：位于 CONTENT_RIGHT（2300）外侧、右侧安全边距内。
+   * 2400×1080 基准：x∈[2314,2324]、y∈[204,1036]，右边距 76 ≥ 64；
+   * 仅 Graphics，不注册 interactive，不拦截点击。
+   */
+  private createScrollbar(insets: SafeInsets): void {
+    const { width } = this.scale;
+    const trackRight = Math.min(CONTENT_RIGHT + 34, width - Math.max(64, insets.right) - 12);
+    this.scrollbarTrackX = trackRight - SCROLLBAR_W;
+    this.scrollbarTrackTop = CONTENT_TOP + 4;
+    this.scrollbarTrackH = (CONTENT_BOTTOM - CONTENT_TOP) - 8;
+    this.scrollbarTrackW = SCROLLBAR_W;
+    this.scrollbarViewport = CONTENT_BOTTOM - CONTENT_TOP;
+
+    this.scrollbarGfx = this.add.graphics().setDepth(10);
+    this.refreshScrollbar();
+  }
+
+  /** 按当前 scrollOffset 重算几何并重绘；内容不足一屏时整体隐藏 */
+  private refreshScrollbar(): void {
+    const gfx = this.scrollbarGfx;
+    if (!gfx) return;
+    const geo = computeScrollBarGeometry({
+      contentHeight: this.contentHeight,
+      viewportHeight: this.scrollbarViewport,
+      scrollOffset: this.scrollOffset,
+      trackX: this.scrollbarTrackX,
+      trackTop: this.scrollbarTrackTop,
+      trackWidth: this.scrollbarTrackW,
+      trackHeight: this.scrollbarTrackH,
+    });
+    this.drawScrollbar(geo);
+  }
+
+  private drawScrollbar(geo: ScrollBarGeometry): void {
+    const gfx = this.scrollbarGfx;
+    if (!gfx) return;
+    gfx.clear();
+    gfx.setVisible(geo.visible);
+    if (!geo.visible) return;
+
+    // 细轨道（深檀 + 暗金细边）
+    gfx.fillStyle(0x1a0f05, 0.85);
+    gfx.fillRoundedRect(geo.trackX, geo.trackTop, geo.trackWidth, geo.trackHeight, geo.trackWidth / 2);
+    gfx.lineStyle(1, 0xb89040, 0.4);
+    gfx.strokeRoundedRect(geo.trackX, geo.trackTop, geo.trackWidth, geo.trackHeight, geo.trackWidth / 2);
+    // 金色滑块 + 左侧高光
+    gfx.fillStyle(0xd4a843, 0.95);
+    gfx.fillRoundedRect(geo.thumbX, geo.thumbY, geo.thumbW, geo.thumbH, geo.thumbW / 2);
+    gfx.fillStyle(0xfff0c8, 0.4);
+    gfx.fillRoundedRect(geo.thumbX + 2.5, geo.thumbY + 3, 3, Math.max(0, geo.thumbH - 6), 1.5);
+  }
+
+  /**
+   * 滚动提示：位于右上 pill 下方（右对齐），26px 低对比；
+   * 仅内容超过一屏（maxScroll > 0.5）时显示，不压卡片、不拦截点击。
+   */
+  private createScrollHint(insets: SafeInsets, width: number, belowY: number): void {
+    const rightEdge = Math.min(CONTENT_RIGHT, width - Math.max(64, insets.right) - 12);
+    const hint = this.add.text(rightEdge, belowY + 32, '滚轮 / 拖动 浏览', {
+      fontSize: '26px',
+      fontFamily: FONT_FAMILY,
+      color: '#c8a050',
+      stroke: '#1a0800',
+      strokeThickness: 2,
+    }).setOrigin(1, 0.5).setAlpha(0.8);
+    hint.setVisible(this.maxScroll > 0.5);
+    this.scrollHintText = hint;
   }
 
   // ═══════════════════════════════════════════════
@@ -559,7 +755,8 @@ export class HallOfFameScene extends Phaser.Scene {
     const leftH = avatarSize + 24;
     const rightH = skillsH + bioH + 44;
     const contentH = Math.max(leftH, rightH);
-    const panelH = Phaser.Math.Clamp(headerH + contentH + contentPadB, 600, sh - 60);
+    // 上下各留 36px 安全边距
+    const panelH = Phaser.Math.Clamp(headerH + contentH + contentPadB, 600, sh - 72);
 
     const px = (sw - panelW) / 2;
     const py = (sh - panelH) / 2;
@@ -761,7 +958,8 @@ export class HallOfFameScene extends Phaser.Scene {
     drawClose(false);
     container.add([closeBg, closeText]);
 
-    const closeZone = this.add.zone(closeX, closeY, 68, 68)
+    // 关闭热区 72×72（保持原有布局，仅把热区补足到 ≥72px 基线）
+    const closeZone = this.add.zone(closeX, closeY, 72, 72)
       .setInteractive({ cursor: 'pointer' })
       .setDepth(MODAL_DEPTH_TEXT + 5);
     closeZone.on('pointerover', () => { drawClose(true); closeText.setColor('#ffffff'); });

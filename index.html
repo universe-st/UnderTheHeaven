@@ -16,10 +16,19 @@
   <style>
     @font-face {
       font-family: 'LXGWWenKai';
-      src: url('/fonts/LXGWWenKai-Regular.ttf') format('truetype');
+      src: url('/fonts/LXGWWenKai-Regular.woff2') format('woff2'),
+           url('/fonts/LXGWWenKai-Regular.ttf') format('truetype');
       font-weight: normal;
       font-style: normal;
       font-display: swap;
+    }
+    /* 曲面屏/刘海屏安全区 CSS 变量（viewport-fit=cover 时由系统注入），供页面样式与探测脚本读取；
+       不参与 canvas 缩放计算（Phaser ScaleManager FIT 保持不变）。 */
+    :root {
+      --uth-safe-top: env(safe-area-inset-top, 0px);
+      --uth-safe-right: env(safe-area-inset-right, 0px);
+      --uth-safe-bottom: env(safe-area-inset-bottom, 0px);
+      --uth-safe-left: env(safe-area-inset-left, 0px);
     }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body {

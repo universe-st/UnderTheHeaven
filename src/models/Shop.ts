@@ -3,7 +3,7 @@ import type { PlayerCharacterId } from './Character';
 import type { BuCiCard, RunState } from './RunState';
 import { getBuciMods, ROSTER_MAX, BUCI_BAR_MAX } from './RunState';
 import type { Card } from './Card';
-import { getNextCardId, rankToLabel, SUITS, CARD_RANKS } from './Card';
+import { getNextCardId, rankToLabel, SUITS, CARD_RANKS, JOKER_MIN_RANK } from './Card';
 import { randomSeal, SEAL_PRICE_EXTRA, CARD_SLOT_CHANCE } from './FourSeal';
 import { applyBuciPurchaseHooks, applyBuciSellHooks } from '../engine/BuciEffects';
 
@@ -54,7 +54,7 @@ export const HEXAGRAM_CATALOG: { buci: BuCiCard; price: number }[] = [
   // ═══ 风宫（上巽 · 牌库与牌组）═══
   { buci: { id: 'hex_xun_wei_feng', name: '巽为风', upper: '巽', lower: '巽', price: 50, type: 'active', rarity: 'legendary', usage: [...DEFAULT_USAGE], desc: '从牌库移除最多 3 张牌，每移除 1 张 +8 通宝', effect: { kind: 'remove_cards_for_tongbao', max: 3, per: 8 }, count: 1 }, price: 50 },
   { buci: { id: 'hex_feng_tian_xiao_chu', name: '风天小畜', upper: '巽', lower: '乾', price: 30, type: 'passive', rarity: 'fine', usage: [], desc: '下一次购买扑克牌时，额外获得 1 张随机扑克牌（一次性）', effect: { kind: 'extra_card_on_buy_next', count: 1 }, count: 1 }, price: 30 },
-  { buci: { id: 'hex_feng_di_guan', name: '风地观', upper: '巽', lower: '坤', price: 40, type: 'passive', rarity: 'rare', usage: [], desc: '每场战斗开始手牌 +1', effect: { kind: 'battle_start_hand', amount: 1 }, count: 1 }, price: 40 },
+  { buci: { id: 'hex_feng_di_guan', name: '风地观', upper: '巽', lower: '坤', price: 20, type: 'passive', rarity: 'rare', usage: [], desc: '每场战斗开始手牌 +1', effect: { kind: 'battle_start_hand', amount: 1 }, count: 1 }, price: 20 },
   { buci: { id: 'hex_feng_huo_jia_ren', name: '风火家人', upper: '巽', lower: '离', price: 30, type: 'active', rarity: 'fine', usage: [...DEFAULT_USAGE], desc: '牌库选 1 张复制 1 张加入牌库', effect: { kind: 'copy_card_to_pool', count: 1 }, count: 1 }, price: 30 },
   { buci: { id: 'hex_feng_lei_yi', name: '风雷益', upper: '巽', lower: '震', price: 20, type: 'passive', rarity: 'common', usage: [], desc: '下一次购买扑克牌价格 -5（一次性）', effect: { kind: 'card_buy_discount_next', amount: 5 }, count: 1 }, price: 20 },
   { buci: { id: 'hex_feng_shan_jian', name: '风山渐', upper: '巽', lower: '艮', price: 30, type: 'passive', rarity: 'fine', usage: [], desc: '下一次商店带印扑克牌出现概率 +25%（一次性）', effect: { kind: 'seal_chance_up_next', percent: 25 }, count: 1 }, price: 30 },
@@ -72,11 +72,11 @@ export const HEXAGRAM_CATALOG: { buci: BuCiCard; price: number }[] = [
   { buci: { id: 'hex_shui_huo_ji_ji', name: '水火既济', upper: '坎', lower: '离', price: 40, type: 'active', rarity: 'rare', usage: [...DEFAULT_USAGE], desc: '通宝 +40，且本局下一次商店商品 -20%', effect: { kind: 'tongbao_gain_discount', amount: 40, nextShopDiscount: 20 }, count: 1 }, price: 40 },
 
   // ═══ 火宫（上离 · 战斗与伤害）═══
-  { buci: { id: 'hex_li_wei_huo', name: '离为火', upper: '离', lower: '离', price: 50, type: 'active', rarity: 'legendary', usage: [...DEFAULT_USAGE], desc: '下一场战斗气数上限 +150（一次性）', effect: { kind: 'vitality_up_next_battle', amount: 150 }, count: 1 }, price: 50 },
+  { buci: { id: 'hex_li_wei_huo', name: '离为火', upper: '离', lower: '离', price: 25, type: 'active', rarity: 'legendary', usage: [...DEFAULT_USAGE], desc: '下一场战斗气数上限 +150（一次性）', effect: { kind: 'vitality_up_next_battle', amount: 150 }, count: 1 }, price: 25 },
   { buci: { id: 'hex_huo_tian_da_you', name: '火天大有', upper: '离', lower: '乾', price: 40, type: 'passive', rarity: 'rare', usage: [], desc: '战斗节点胜利时牌库随机 1 张扑克牌入牌库', effect: { kind: 'drop_card_on_win', count: 1 }, count: 1 }, price: 40 },
-  { buci: { id: 'hex_huo_lei_shi_ke', name: '火雷噬嗑', upper: '离', lower: '震', price: 40, type: 'passive', rarity: 'rare', usage: [], desc: '下一场战斗牌型系数 +1', effect: { kind: 'battle_coefficient_boost', amount: 1 }, count: 1 }, price: 40 },
+  { buci: { id: 'hex_huo_lei_shi_ke', name: '火雷噬嗑', upper: '离', lower: '震', price: 20, type: 'passive', rarity: 'rare', usage: [], desc: '下一场战斗牌型系数 +1', effect: { kind: 'battle_coefficient_boost', amount: 1 }, count: 1 }, price: 20 },
   { buci: { id: 'hex_huo_di_jin', name: '火地晋', upper: '离', lower: '坤', price: 30, type: 'passive', rarity: 'fine', usage: [], desc: '精英节点胜利额外 +20 通宝', effect: { kind: 'elite_reward_extra', amount: 20 }, count: 1 }, price: 30 },
-  { buci: { id: 'hex_huo_ze_kui', name: '火泽睽', upper: '离', lower: '兑', price: 30, type: 'active', rarity: 'fine', usage: [...DEFAULT_USAGE], desc: '下一次战斗开始时随机移除敌方 1 张牌', effect: { kind: 'remove_enemy_card', count: 1 }, count: 1 }, price: 30 },
+  { buci: { id: 'hex_huo_ze_kui', name: '火泽睽', upper: '离', lower: '兑', price: 20, type: 'active', rarity: 'fine', usage: [...DEFAULT_USAGE], desc: '下一次战斗开始时随机移除敌方 1 张牌', effect: { kind: 'remove_enemy_card', count: 1 }, count: 1 }, price: 20 },
   { buci: { id: 'hex_huo_feng_ding', name: '火风鼎', upper: '离', lower: '巽', price: 30, type: 'passive', rarity: 'fine', usage: [], desc: '战斗胜利时牌库随机 1 张获得随机四象印', effect: { kind: 'grant_seal_on_win', count: 1 }, count: 1 }, price: 30 },
   { buci: { id: 'hex_huo_shan_lv', name: '火山旅', upper: '离', lower: '艮', price: 20, type: 'passive', rarity: 'common', usage: [], desc: '下一场战斗胜利额外 +25 通宝', effect: { kind: 'next_battle_reward_extra', amount: 25 }, count: 1 }, price: 20 },
   { buci: { id: 'hex_huo_shui_wei_ji', name: '火水未济', upper: '离', lower: '坎', price: 40, type: 'passive', rarity: 'rare', usage: [], desc: '战斗失败不扣天命，改为天命上限 -10', effect: { kind: 'defeat_loss_to_max', maxDown: 10 }, count: 1 }, price: 40 },
@@ -263,9 +263,36 @@ export function characterPrice(characterId: PlayerCharacterId): number {
   return price;
 }
 
-/** 扑克牌售价 = 点数（虎 25 / 龙 30），带印再加价 */
+/**
+ * 扑克牌售价（2026-12 定价平衡：在原点数定价基础上至少砍半）：
+ * - 普通牌：ceil(点数 / 2)，最低 2（3→2、10→5、K 13→7、A 15→8、2 20→10）；
+ * - 王炸：floor(点数 / 2)（虎 25→12、龙 30→15）；
+ * - 带四象印再加 SEAL_PRICE_EXTRA（5）。
+ */
 export function cardPrice(card: Card): number {
-  return card.rank + (card.seal ? SEAL_PRICE_EXTRA : 0);
+  const base = card.rank >= JOKER_MIN_RANK
+    ? Math.max(2, Math.floor(card.rank / 2))
+    : Math.max(2, Math.ceil(card.rank / 2));
+  return base + (card.seal ? SEAL_PRICE_EXTRA : 0);
+}
+
+/** 是否直接提升战斗牌型系数的卜辞（商店卡面给「牌型加成」醒目标签；代表：火雷噬嗑） */
+export function isPatternBoostBuci(card: Pick<BuCiCard, 'effect'>): boolean {
+  return card.effect.kind === 'battle_coefficient_boost';
+}
+
+/** 战斗增益类卜辞（牌型系数 / 气数上限 / 手牌 / 敌方手牌 / 移除敌牌）——商店卡面用「战斗增益」标签提示价值 */
+export function isBattleBuffBuci(card: Pick<BuCiCard, 'effect'>): boolean {
+  switch (card.effect.kind) {
+    case 'battle_coefficient_boost':
+    case 'vitality_up_next_battle':
+    case 'battle_start_hand':
+    case 'enemy_hand_down':
+    case 'remove_enemy_card':
+      return true;
+    default:
+      return false;
+  }
 }
 
 /** 按总折扣百分比（0-100）取整折价，最低 1 */
@@ -305,11 +332,14 @@ export function randomShopCard(rng: () => number, sealChanceExtra = 0): Card {
 }
 
 /**
- * 生成 4 件商店商品：1-2 个未招募角色（阵容满则不出角色）、
- * 其余为卜辞牌 / 扑克牌（每个卜辞槽位按 CARD_SLOT_CHANCE 概率变为扑克牌槽位），
- * 约 30% 概率含 1 个天命回复。
+ * 生成 4 件商店商品：
+ * - 1-2 个未招募角色（阵容满则不出角色；剩余可招募角色不足时相应减少）；
+ * - 其余槽位为卜辞牌 / 扑克牌：每个槽位按 CARD_SLOT_CHANCE（50%）变为扑克牌，
+ *   并保证整台货架至少 1 张扑克牌（前面槽位都未命中时，最后一个槽位固定为扑克牌）；
+ * - 约 30% 概率含 1 个天命回复（若出现会占用一个槽位）。
  * 卦象修饰：水地比 / 水火既济 折扣计入商品价；风山渐 提升带印概率；
- * 地泽临 / 地火明夷 招募折扣计入角色价。水火既济折扣一次性（本次库存结算后清空）。
+ * 地泽临 / 地火明夷 招募折扣计入角色价。水火既济折扣、风山渐带印概率均为一次性
+ * （本次库存结算后清空，写回 buciMods 时保留其它字段）。
  */
 export function generateShopStock(run: RunState, rng: () => number): ShopItem[] {
   const mods = getBuciMods(run);
@@ -334,10 +364,14 @@ export function generateShopStock(run: RunState, rng: () => number): ShopItem[] 
   }
 
   const slotCount = SHOP_STOCK_SIZE - charCount - (wantHeal ? 1 : 0);
+  let hasCard = false;
   for (let i = 0; i < slotCount; i++) {
-    if (rng() < CARD_SLOT_CHANCE) {
+    // 最后一个槽位兜底：整台货架至少 1 张扑克牌
+    const forceCard = !hasCard && i === slotCount - 1;
+    if (forceCard || rng() < CARD_SLOT_CHANCE) {
       // 扑克牌槽位：购买后进入己方牌库；风山渐 提升带印概率
       const card = randomShopCard(rng, mods.sealChanceUp);
+      hasCard = true;
       items.push({ kind: 'card', card, price: discountedPrice(cardPrice(card), goodsDiscount) });
     } else {
       const entry = HEXAGRAM_CATALOG[Math.floor(rng() * HEXAGRAM_CATALOG.length)]!;
@@ -349,39 +383,63 @@ export function generateShopStock(run: RunState, rng: () => number): ShopItem[] 
     items.push({ ...HEAL_ITEM, price: discountedPrice(HEAL_ITEM.price, goodsDiscount) });
   }
 
-  // 折扣只作用于"下一次商店"的本次库存：水火既济 / 水地比
-  if (mods.nextShopDiscount > 0) {
-    run.buciMods = { ...mods, nextShopDiscount: 0 };
-  }
-  // 风山渐：带印概率只作用于"下一次商店"的本次库存（卡片进店时已消耗，这里清空修饰）
-  if (mods.sealChanceUp > 0) {
-    run.buciMods = { ...run.buciMods, sealChanceUp: 0 };
+  // 一次性修饰只作用于本次库存：水火既济/水地比折扣、风山渐带印概率；
+  // 写回时基于合并后的 mods 并保留其它字段（免费刷新、固定刷新价、招募折扣等）。
+  if (mods.nextShopDiscount > 0 || mods.sealChanceUp > 0) {
+    run.buciMods = {
+      ...mods,
+      nextShopDiscount: mods.nextShopDiscount > 0 ? 0 : mods.nextShopDiscount,
+      sealChanceUp: mods.sealChanceUp > 0 ? 0 : mods.sealChanceUp,
+    };
   }
 
   return items;
 }
 
+/** 商品当前不可购买的原因（null = 可以购买）；UI 按钮状态与 purchase() 共用同一判定 */
+export type ShopBlockReason =
+  | 'insufficient'
+  | 'roster_full'
+  | 'owned'
+  | 'buci_bar_full'
+  | 'destiny_full';
+
 /**
- * 购买商品：通宝不足（或阵容已满仍买角色）返回 false 且状态不变；
+ * 判定商品为何不可购买（null = 可购买）：
+ * - 通宝不足优先；
+ * - 角色：阵容已满 / 已拥有；
+ * - 卜辞：卜辞栏 3 格已满且非同卦（不可堆叠）；
+ * - 天命回复：天命已满时拒绝购买（避免浪费通宝）。
+ */
+export function shopPurchaseBlockReason(run: RunState, item: ShopItem): ShopBlockReason | null {
+  if (run.tongbao < item.price) return 'insufficient';
+  switch (item.kind) {
+    case 'character':
+      if (run.roster.length >= ROSTER_MAX) return 'roster_full';
+      if (run.roster.includes(item.characterId)) return 'owned';
+      return null;
+    case 'buci':
+      if (!run.buciCards.some((c) => c.id === item.buci.id) && run.buciCards.length >= BUCI_BAR_MAX) {
+        return 'buci_bar_full';
+      }
+      return null;
+    case 'heal':
+      if (run.destiny >= run.destinyMax) return 'destiny_full';
+      return null;
+    case 'card':
+      return null;
+  }
+  return null;
+}
+
+/**
+ * 购买商品：不可购买（通宝不足 / 阵容已满仍买角色 / 已拥有 / 卜辞栏已满且非同卦 /
+ * 天命已满仍买回复）返回 false 且状态不变；
  * 成功则扣款并入账（角色入阵容、卜辞入 buciCards、扑克牌入 cardPool、回复天命不超上限），
  * 并结算购买触发类卦象（水泽节返利 / 风雷益牌价 / 风天小畜加牌 / 地水师赐印 / 地风升回天命 / 地泽临·地火明夷消耗折扣）。
  */
 export function purchase(run: RunState, item: ShopItem): boolean {
-  if (run.tongbao < item.price) {
-    return false;
-  }
-  const rosterMax = ROSTER_MAX;
-  if (item.kind === 'character' && (run.roster.length >= rosterMax || run.roster.includes(item.characterId))) {
-    return false;
-  }
-  // 卜辞栏满格且非同卦（不可堆叠）时不可购买
-  if (
-    item.kind === 'buci'
-    && !run.buciCards.some((c) => c.id === item.buci.id)
-    && run.buciCards.length >= BUCI_BAR_MAX
-  ) {
-    return false;
-  }
+  if (shopPurchaseBlockReason(run, item) !== null) return false;
   run.tongbao -= item.price;
   switch (item.kind) {
     case 'character':

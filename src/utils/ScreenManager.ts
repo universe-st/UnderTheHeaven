@@ -103,6 +103,8 @@ export function initScreenManager(): void {
       flex-direction: column;
       align-items: center;
       justify-content: center;
+      /* 适配曲面屏/刘海屏：竖屏提示文字不贴安全区边缘 */
+      padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
       background: rgba(0,0,0,0.92);
       color: #d4a853;
       font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
@@ -118,12 +120,14 @@ export function initScreenManager(): void {
       50% { transform: rotate(90deg); }
     }
     .uth-rotate-text {
-      font-size: 24px;
+      font-size: 28px;
       margin-top: 20px;
       letter-spacing: 2px;
+      text-align: center;
+      max-width: calc(100vw - 2 * max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)) - 48px);
     }
     .uth-rotate-sub {
-      font-size: 14px;
+      font-size: 20px;
       margin-top: 8px;
       color: #8b7355;
     }

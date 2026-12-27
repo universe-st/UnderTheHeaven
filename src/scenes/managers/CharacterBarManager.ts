@@ -4,6 +4,8 @@ import type { PlayerCharacterId } from '../../models/Character';
 import { PLAYER_CHARACTERS } from '../../models/Character';
 import { GameAudioManager } from '../../utils/GameAudioManager';
 import { waitForTween } from '../../utils/AnimationUtils';
+import { addFilterMaskIfSupported } from '../../utils/filterMask';
+import { getSafeInsets } from '../../utils/SafeArea';
 import type { CharacterSlotManager } from '../../skills';
 import type { CharacterInfoManager } from './CharacterInfoManager';
 import {
@@ -12,7 +14,11 @@ import {
   VISIBLE_BAR_WIDTH, FADE_WIDTH,
   DEPTH_UI, DEPTH_DAMAGE,
 } from '../../constants/Layout';
-import { clampBubbleCenterX, clampBubbleTailX } from '../../utils/bubbleLayout';
+import {
+  computeBubbleGeometry,
+  wrapDialogText,
+  DIALOG_BUBBLE_DEFAULTS,
+} from '../../utils/bubbleLayout';
 
 export interface CharacterBarHost {
   readonly scale: Phaser.Scale.ScaleManager;
@@ -77,8 +83,8 @@ export class CharacterBarManager implements CharacterSlotManager {
 
     const barContainer = this.host.add.container(origin.x, origin.y).setDepth(DEPTH_UI);
     barContainer.enableFilters();
-    const maskFilter = barContainer.filters!.internal.addMask(maskShape);
-    maskFilter.autoUpdate = false;
+    // 安全降级：Canvas 渲染器没有 filters/internal.addMask 时不加遮罩（不抛错），场景继续创建
+    addFilterMaskIfSupported(barContainer, maskShape);
     this.host.characterBarContainer = barContainer;
 
     for (let i = 0; i < slotCount; i++) {
@@ -145,7 +151,7 @@ export class CharacterBarManager implements CharacterSlotManager {
       let markerCircle: Phaser.GameObjects.Graphics | null = null;
       let markerText: Phaser.GameObjects.Text | null = null;
       if (markerLabel) {
-        const markerSize = 34;
+        const markerSize = 40;
         const mx = -SLOT_SIZE / 2 + markerSize / 2 + 4;
         const my = -SLOT_SIZE / 2 + markerSize / 2 + 4;
 
@@ -157,7 +163,7 @@ export class CharacterBarManager implements CharacterSlotManager {
         container.add(markerCircle);
 
         markerText = this.host.add.text(mx, my, `${this.host.battle.player.aoMarkers ?? 0}`, {
-          fontSize: '22px',
+          fontSize: '26px',
           fontFamily: FONT_FAMILY,
           fontStyle: 'bold',
           color: '#ffdf80',
@@ -297,10 +303,10 @@ export class CharacterBarManager implements CharacterSlotManager {
     if (!text) return;
 
     const h = this.host;
-    const lines = this.wrapDialogText(text, 15);
-    const fontSize = 24;
-    const padX = 16;
-    const padY = 12;
+    // 均衡分行：默认 18 字/行，无行首标点、无 ≤2 字孤行（纯函数，可单测）
+    const lines = wrapDialogText(text, DIALOG_BUBBLE_DEFAULTS.maxChars);
+    const fontSize = 28;
+    const lineSpacing = 8;
 
     let anchorX: number;
     let anchorY: number;
@@ -313,9 +319,12 @@ export class CharacterBarManager implements CharacterSlotManager {
       const barX = h.characterBarContainer ? h.characterBarContainer.x : 0;
       const barY = h.characterBarContainer ? h.characterBarContainer.y : 0;
       anchorX = slot.x + barX;
-      anchorY = slot.y + barY - 140;
+      // 三角尖端位于角色槽顶（barY + slot.y - SLOT_SIZE/2）上方 8px：
+      // 2400×1080 下即 y=592，气泡整体底边（含尾部）≤592，不遮挡头像/名字（槽顶 y=600）。
+      anchorY = barY + slot.y - SLOT_SIZE / 2 - 8;
     } else {
-      anchorX = 54;
+      // 敌方：三角朝上，尖端在头像下方（y=160），气泡向下生长；敌方头像/血条带 y≤88。
+      anchorX = h.enemyAvatarImage ? h.enemyAvatarImage.x : 104;
       anchorY = 160;
     }
 
@@ -324,46 +333,53 @@ export class CharacterBarManager implements CharacterSlotManager {
       fontFamily: FONT_FAMILY,
       color: '#2a1008',
       align: 'center',
-      lineSpacing: 6,
+      lineSpacing,
     }).setOrigin(0.5, 0);
 
+    // 实测文字宽高（含行距）；几何函数在四周另留 24/18px padding，底部天然 ≥12px 安全余量。
     const textW = textObj.width;
     const textH = textObj.height;
-    const boxW = Math.max(textW + padX * 2, 80);
-    const boxH = Math.max(textH + padY * 2, 40);
-    const totalH = boxH + 10;
 
     const { width: screenW, height: screenH } = h.scale;
-    const centerX = clampBubbleCenterX(anchorX, boxW, screenW, 16);
-    const tailX = clampBubbleTailX(anchorX - centerX, boxW);
-    const topY = Phaser.Math.Clamp(anchorY, 8, screenH - totalH - 8);
+    const insets = getSafeInsets();
+    // 气泡整体不越出安全区（左右至少 64px，上下至少 36px）
+    const geo = computeBubbleGeometry({
+      anchorX,
+      anchorY,
+      textWidth: textW,
+      textHeight: textH,
+      screenWidth: screenW,
+      screenHeight: screenH,
+      tailDir,
+      marginX: Math.max(DIALOG_BUBBLE_DEFAULTS.marginX, insets.left, insets.right),
+      minY: Math.max(DIALOG_BUBBLE_DEFAULTS.safeTop, insets.top),
+      maxY: Math.min(screenH, screenH - Math.max(DIALOG_BUBBLE_DEFAULTS.safeBottom, insets.bottom)),
+    });
 
-    const container = h.add.container(centerX, topY).setDepth(DEPTH_DAMAGE - 5).setAlpha(0);
+    const container = h.add.container(geo.centerX, geo.totalTop)
+      .setDepth(DEPTH_DAMAGE - 5)
+      .setAlpha(0);
 
-    const tailSize = 8;
-    const graphicsTop = tailDir === 'down' ? 0 : tailSize;
-    const textY = tailDir === 'down' ? padY + 5 : padY + tailSize + 5;
+    const boxLocalTop = geo.boxTop - geo.totalTop;
+    const boxLocalBottom = geo.boxBottom - geo.totalTop;
+    // 尾部三角只画在盒子外侧的 tailSize 空白带内（down：盒底下方；up：盒顶上方），不压文字。
+    const tailBaseY = tailDir === 'down' ? boxLocalBottom : boxLocalTop;
+    const tailTipY = tailDir === 'down' ? geo.totalH : 0;
+    const tailLeft = geo.tailX - geo.tailSize;
+    const tailRight = geo.tailX + geo.tailSize;
 
     const gfx = h.add.graphics();
-    gfx.fillStyle(0xfffdf5, 0.95);
-    gfx.fillRoundedRect(-boxW / 2, graphicsTop, boxW, boxH, 10);
-    if (tailDir === 'down') {
-      gfx.fillTriangle(tailX - tailSize, boxH, tailX + tailSize, boxH, tailX, totalH);
-    } else {
-      gfx.fillTriangle(tailX - tailSize, tailSize, tailX + tailSize, tailSize, tailX, 0);
-    }
-    gfx.lineStyle(2, 0x6a4a2a, 0.7);
-    gfx.strokeRoundedRect(-boxW / 2, graphicsTop, boxW, boxH, 10);
-    if (tailDir === 'down') {
-      gfx.lineBetween(tailX - tailSize, boxH, tailX, totalH);
-      gfx.lineBetween(tailX + tailSize, boxH, tailX, totalH);
-    } else {
-      gfx.lineBetween(tailX - tailSize, tailSize, tailX, 0);
-      gfx.lineBetween(tailX + tailSize, tailSize, tailX, 0);
-    }
+    gfx.fillStyle(0xfffdf5, 0.96);
+    gfx.fillRoundedRect(-geo.boxW / 2, boxLocalTop, geo.boxW, geo.boxH, 12);
+    gfx.fillTriangle(tailLeft, tailBaseY, tailRight, tailBaseY, geo.tailX, tailTipY);
+    gfx.lineStyle(2, 0x6a4a2a, 0.75);
+    gfx.strokeRoundedRect(-geo.boxW / 2, boxLocalTop, geo.boxW, geo.boxH, 12);
+    gfx.lineBetween(tailLeft, tailBaseY, geo.tailX, tailTipY);
+    gfx.lineBetween(tailRight, tailBaseY, geo.tailX, tailTipY);
     container.add(gfx);
 
-    textObj.setY(textY);
+    // 文字在盒内顶部锚定，上下各 padY（18px）留白
+    textObj.setPosition(0, geo.textY - geo.totalTop);
     container.add(textObj);
 
     h.tweens.add({
@@ -383,20 +399,6 @@ export class CharacterBarManager implements CharacterSlotManager {
         });
       },
     });
-  }
-
-  private wrapDialogText(text: string, maxPerLine: number): string[] {
-    const lines: string[] = [];
-    let current = '';
-    for (const ch of text) {
-      current += ch;
-      if (current.length >= maxPerLine) {
-        lines.push(current);
-        current = '';
-      }
-    }
-    if (current) lines.push(current);
-    return lines.length > 0 ? lines : [text];
   }
 
   async glowOn(characterId: string): Promise<void> {

@@ -13,7 +13,7 @@ import { canPlayerRosterBeat } from '../../engine/CharacterAbilities';
 import { SkillTiming } from '../../skills';
 import type { SkillContext, SkillEventBus, SkillRunner } from '../../skills';
 import { getBlockedResponseTypes } from '../../skills/PassiveSkillUtils';
-import { plunderRandomCardsFromPool } from '../../skills/QiangdaoJianJing';
+import { plunderRandomCardsFromPool, QIANGDAO_PLUNDER_COUNT } from '../../skills/QiangdaoJianJing';
 import { findHintPlays } from '../../engine/findHintPlays';
 import { waitForDelay, waitForTween } from '../../utils/AnimationUtils';
 import type { CardDisplayManager } from './CardDisplayManager';
@@ -22,6 +22,7 @@ import type { BattleConfig, RunModeConfig } from '../../models/BattleTypes';
 import type { NodeType } from '../../models/RunState';
 import { tongbaoReward, calcDestinyLoss, isRunOver, isRunComplete } from '../../models/RunState';
 import { applyBattleResult, consumePendingInterest, consumeBuciNotes, consumeLastBattleReward, consumeLastDestinyLoss, getRun, save } from '../../models/RunManager';
+import { formatDestinyLossText, settledAmount } from '../../models/BattleResultText';
 import { UIFactory } from '../../utils/UIFactory';
 import {
   FONT_FAMILY, CARD_W, CARD_H,
@@ -998,6 +999,8 @@ export class BattleFlowManager {
   }
 
   showGameOver(playerWin: boolean): void {
+    // 终局幂等：主动技击杀、AI 连击或重复回调只允许进入一次结算遮罩
+    if (this.host.phase === 'game_over') return;
     this.host.phase = 'game_over';
     this.stopBattleBgm();
 
@@ -1085,7 +1088,9 @@ export class BattleFlowManager {
     // 4) 本场战斗中玩家获得自对方的牌（如周处「除害」获得的红桃）进入玩家牌库，
     //    下场战斗发牌时会融合进玩家牌组。
     const pendingRun = getRun();
-    // 强盗「剪径」：被强盗击败后随机抢夺玩家牌库三张牌（永久失去）的提示文本；
+    // 记录结算前的轮次，用于无尽模式清完 Boss 后提示“进入第 N 轮”
+    const cycleBeforeSettle = pendingRun?.cycle ?? 1;
+    // 强盗「剪径」：被强盗击败后随机抢夺玩家牌库两张牌（永久失去）的提示文本；
     // 玩家击败强盗（playerWin）时保持 null，无事发生
     let plunderNotice: string | null = null;
     if (pendingRun) {
@@ -1157,10 +1162,10 @@ export class BattleFlowManager {
         }
       }
 
-      // 强盗「剪径」：被强盗击败后，随机抢夺玩家牌库三张牌（永久失去）。
+      // 强盗「剪径」：被强盗击败后，随机抢夺玩家牌库两张牌（永久失去；牌库不足时全部抢走）。
       // 直接 splice 掉 run.cardPool 中的牌，本次 save 落盘；玩家击败强盗则不触发。
       if (!playerWin && runMode.enemyId === 'qiangdao') {
-        const plundered = plunderRandomCardsFromPool(pendingRun.cardPool, 3);
+        const plundered = plunderRandomCardsFromPool(pendingRun.cardPool, QIANGDAO_PLUNDER_COUNT);
         if (plundered.length > 0) {
           plunderNotice = `被洗劫：牌库 -${plundered.length} 张`;
         }
@@ -1179,17 +1184,24 @@ export class BattleFlowManager {
       // 卦象提示（雷地豫 ×2 / 天火同人回天命 等，已由 applyBattleResult 结算并消耗）
       const buciNotes = consumeBuciNotes();
       // 实际发放奖励 = 卦象修正后的通宝（雷地豫/雷山小过/泽风大过等）
-      const adjustedReward = consumeLastBattleReward() || reward;
+      // applyBattleResult 返回 null 表示未结算（异常路径）；已结算时即使奖励为 0 也必须保留真实值
+      const adjustedReward = settledAmount(run !== null, consumeLastBattleReward(), reward);
       // 事件遭遇战（battle_with_reward）：胜利后发放事件承诺的额外通宝并清零
       let extraReward = 0;
       if (run && (run.pendingEventBattleReward ?? 0) > 0) {
         extraReward = run.pendingEventBattleReward ?? 0;
         run.pendingEventBattleReward = 0;
         run.tongbao += extraReward;
+        // applyBattleResult 内部已 save 过一次；额外奖励入账后再次落盘，避免结果页刷新丢失
+        save();
       }
       const interest = consumePendingInterest();
       const totalReward = adjustedReward + extraReward;
       subText = interest > 0 ? `通宝 +${totalReward} · 利息 +${interest}` : `通宝 +${totalReward}`;
+      // 无尽模式：击败本轮 Boss 后 applyVictory 已自动生成下一轮地图并递增 cycle
+      if (run && run.cycle > cycleBeforeSettle) {
+        subText += ` · 无尽 · 进入第 ${run.cycle} 轮`;
+      }
       buciSubText = buciNotes.join(' · ');
 
       if (run && isRunComplete(run)) {
@@ -1208,8 +1220,8 @@ export class BattleFlowManager {
       // 卦象提示（山雷颐免扣 / 天水讼抵挡 / 护盾吸收 / 天泽履回天 等）
       const buciNotes = consumeBuciNotes();
       // 实际扣减 = 卦象修正链后的天命（山雷颐/天水讼/山风蛊/护盾）
-      const actualLoss = consumeLastDestinyLoss() || destinyLoss;
-      subText = plunderNotice ? `天命 -${actualLoss} · ${plunderNotice}` : `天命 -${actualLoss}`;
+      const actualLoss = settledAmount(run !== null, consumeLastDestinyLoss(), destinyLoss);
+      subText = formatDestinyLossText(actualLoss, plunderNotice);
       buciSubText = buciNotes.join(' · ');
       if (run && isRunOver(run)) {
         nextSceneKey = 'RunEndScene';
@@ -1229,20 +1241,20 @@ export class BattleFlowManager {
     }).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
 
     if (buciSubText) {
-      // 卦象触发提示行（若超长自动换行，最多两行）
-      UIFactory.wrappedText(this.scene, width / 2, height / 2 + 64, buciSubText, {
-        fontSize: '26px',
+      // 卦象触发提示行（若超长自动换行，最多两行；字号 ≥32 便于手机阅读）
+      UIFactory.wrappedText(this.scene, width / 2, height / 2 + 74, buciSubText, {
+        fontSize: '32px',
         fontFamily: FONT_FAMILY,
         fontStyle: 'bold',
         color: '#ffd700',
         stroke: '#1a0800',
         strokeThickness: 3,
         align: 'center',
-      }, width * 0.8).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
+      }, width * 0.8).setOrigin(0.5, 0).setDepth(DEPTH_OVERLAY_TEXT);
     }
 
-    this.scene.add.text(width / 2, height / 2 + (buciSubText ? 108 : 90), '点击继续', {
-      fontSize: '30px',
+    this.scene.add.text(width / 2, height / 2 + (buciSubText ? 190 : 104), '点击继续', {
+      fontSize: '34px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#f0e0c0',
@@ -1275,7 +1287,7 @@ export class BattleFlowManager {
     UIFactory.button(this.scene, width / 2 - 190, height / 2 + 70, '↻', '再来一局', () => {
       GameAudioManager.playSfx(this.scene, 'sfx_button');
       this.scene.scene.restart(this.host.battleConfig ?? undefined);
-    }, { w: 300, h: 64, textStyle: btnTextStyle }).setDepth(DEPTH_OVERLAY_TEXT);
+    }, { w: 300, h: 72, textStyle: btnTextStyle }).setDepth(DEPTH_OVERLAY_TEXT);
 
     UIFactory.button(this.scene, width / 2 + 190, height / 2 + 70, '⌂', '返回主菜单', () => {
       GameAudioManager.playSfx(this.scene, 'sfx_button');
@@ -1283,6 +1295,6 @@ export class BattleFlowManager {
       this.scene.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => {
         this.scene.scene.start('MenuScene');
       });
-    }, { w: 300, h: 64, textStyle: btnTextStyle }).setDepth(DEPTH_OVERLAY_TEXT);
+    }, { w: 300, h: 72, textStyle: btnTextStyle }).setDepth(DEPTH_OVERLAY_TEXT);
   }
 }

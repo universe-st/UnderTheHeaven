@@ -1,6 +1,6 @@
 /**
  * 四象印：青龙 / 白虎 / 朱雀 / 玄武。
- * 印盖在扑克牌上（Card.seal），黄金台扑克牌商品 25% 概率带印、价格 +10；
+ * 印盖在扑克牌上（Card.seal），黄金台扑克牌商品 25% 概率带印、价格 +5；
  * 带印牌打出时触发对应四印效果（见 engine/FourSealEffects.ts）。
  */
 
@@ -38,11 +38,14 @@ export const SEAL_SOURCE_SIZE = 800;
 /** 黄金台扑克牌带印概率（25%） */
 export const SEAL_CHANCE = 0.25;
 
-/** 带印商品加价 */
-export const SEAL_PRICE_EXTRA = 10;
+/** 带印商品加价（随 2026-12 扑克牌售价砍半同步下调：10 → 5） */
+export const SEAL_PRICE_EXTRA = 5;
 
-/** 黄金台货架卜辞槽位变为扑克牌槽位的概率（扑克牌按概率随机出现，可能一台都不出） */
-export const CARD_SLOT_CHANCE = 0.35;
+/**
+ * 黄金台货架卜辞槽位变为扑克牌槽位的概率（2026-12 由 35% 提升到 50%，让买牌更有吸引力）。
+ * 注：generateShopStock 仍兜底保证整台货架至少 1 张扑克牌。
+ */
+export const CARD_SLOT_CHANCE = 0.5;
 
 /**
  * 掷印：SEAL_CHANCE 概率返回四印之一（等概率），否则 null。

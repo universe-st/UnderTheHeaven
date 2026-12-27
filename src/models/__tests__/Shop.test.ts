@@ -1,9 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { PLAYER_CHARACTERS } from '../Character';
 import { createNewRun } from '../RunState';
-import { HEXAGRAM_CATALOG, generateShopStock, purchase, characterPrice, cardPrice, randomShopCard, CHARACTER_PRICES, refreshPrice, cheapestTierCharacterIds, randomCheapCharacterChoices } from '../Shop';
+import {
+  HEXAGRAM_CATALOG, generateShopStock, purchase, characterPrice, cardPrice, randomShopCard,
+  CHARACTER_PRICES, refreshPrice, cheapestTierCharacterIds, randomCheapCharacterChoices,
+  shopPurchaseBlockReason, isPatternBoostBuci, isBattleBuffBuci, HEAL_ITEM,
+} from '../Shop';
 import type { ShopItem } from '../Shop';
-import { SEAL_PRICE_EXTRA } from '../FourSeal';
+import { SEAL_PRICE_EXTRA, CARD_SLOT_CHANCE } from '../FourSeal';
 import { createRng } from '../../engine/MapGenerator';
 
 describe('HEXAGRAM_CATALOG', () => {
@@ -53,6 +57,26 @@ describe('HEXAGRAM_CATALOG', () => {
     expect(actives).toHaveLength(23);
     expect(passives).toHaveLength(41);
   });
+
+  it('战斗类卜辞定价砍半：火雷噬嗑 20，离为火 25，风地观 20，火泽睽 20；其它条目保持 20-50', () => {
+    const priceOf = (id: string): number => HEXAGRAM_CATALOG.find((e) => e.buci.id === id)!.price;
+    expect(priceOf('hex_huo_lei_shi_ke')).toBe(20);
+    expect(priceOf('hex_li_wei_huo')).toBe(25);
+    expect(priceOf('hex_feng_di_guan')).toBe(20);
+    expect(priceOf('hex_huo_ze_kui')).toBe(20);
+    // 目录外层 price 与 buci.price 同步
+    for (const e of HEXAGRAM_CATALOG) {
+      expect(e.price).toBe(e.buci.price);
+    }
+    const shiKe = HEXAGRAM_CATALOG.find((e) => e.buci.id === 'hex_huo_lei_shi_ke')!;
+    expect(shiKe.buci.desc).toContain('牌型系数 +1');
+    expect(isPatternBoostBuci(shiKe.buci)).toBe(true);
+    expect(isBattleBuffBuci(shiKe.buci)).toBe(true);
+    // 非战斗增益卦不误标
+    const jing = HEXAGRAM_CATALOG.find((e) => e.buci.id === 'hex_shui_feng_jing')!;
+    expect(isPatternBoostBuci(jing.buci)).toBe(false);
+    expect(isBattleBuffBuci(jing.buci)).toBe(false);
+  });
 });
 
 describe('generateShopStock', () => {
@@ -96,6 +120,42 @@ describe('generateShopStock', () => {
         }
       }
     }
+  });
+
+  it('上架 1-2 个未招募角色，且货架始终至少 1 张扑克牌', () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const run = createNewRun(createRng(seed));
+      const stock = generateShopStock(run, createRng(seed * 7 + 1));
+      expect(stock).toHaveLength(4);
+      const charCount = stock.filter((i) => i.kind === 'character').length;
+      expect(charCount).toBeGreaterThanOrEqual(1);
+      expect(charCount).toBeLessThanOrEqual(2);
+      expect(stock.some((i) => i.kind === 'card')).toBe(true);
+    }
+  });
+
+  it('扑克牌槽位概率提升到 50%（CARD_SLOT_CHANCE）', () => {
+    expect(CARD_SLOT_CHANCE).toBe(0.5);
+  });
+
+  it('一次性折扣/带印概率结算后清空，但不覆盖其它 buciMods 字段', () => {
+    const run = createNewRun(createRng(1));
+    run.buciMods = {
+      nextShopDiscount: 20,
+      sealChanceUp: 25,
+      freeRefreshCount: 1,
+      refreshFixed: 5,
+      recruitDiscount: 30,
+      recruitDiscountAfterDefeat: 50,
+    };
+    generateShopStock(run, createRng(9));
+    const mods = run.buciMods!;
+    expect(mods.nextShopDiscount).toBe(0);
+    expect(mods.sealChanceUp).toBe(0);
+    expect(mods.freeRefreshCount).toBe(1);
+    expect(mods.refreshFixed).toBe(5);
+    expect(mods.recruitDiscount).toBe(30);
+    expect(mods.recruitDiscountAfterDefeat).toBe(50);
   });
 });
 
@@ -180,7 +240,6 @@ describe('purchase', () => {
   it('refuses buci purchase when the 3-slot bar is full of distinct hexagrams', () => {
     const run = createNewRun(createRng(1));
     run.tongbao = 1000;
-    const stock = generateShopStock(run, createRng(3));
     // 塞满 3 个不同卦
     run.buciCards = HEXAGRAM_CATALOG.slice(0, 3).map((e) => ({ ...e.buci, count: 1 }));
     const item: ShopItem = { kind: 'buci', buci: { ...HEXAGRAM_CATALOG[3]!.buci, count: 1 }, price: HEXAGRAM_CATALOG[3]!.price };
@@ -215,15 +274,98 @@ describe('purchase', () => {
     expect(run.tongbao).toBe(500);
     expect(run.roster).toHaveLength(10);
   });
+
+  it('heal：天命已满时拒绝购买，返回 false 且通宝/天命不变', () => {
+    const run = createNewRun(createRng(1));
+    run.destiny = run.destinyMax;
+    run.tongbao = 100;
+    const snapshot = JSON.parse(JSON.stringify(run)) as unknown;
+    expect(purchase(run, { ...HEAL_ITEM, price: 30 })).toBe(false);
+    expect(run.tongbao).toBe(100);
+    expect(run.destiny).toBe(run.destinyMax);
+    expect(JSON.parse(JSON.stringify(run))).toEqual(snapshot);
+  });
+
+  it('heal：未满天命时回复 10 点，且不会超过天命上限', () => {
+    const run = createNewRun(createRng(1));
+    run.destiny = 40;
+    run.tongbao = 100;
+    expect(purchase(run, { ...HEAL_ITEM, price: 30 })).toBe(true);
+    expect(run.destiny).toBe(50);
+    expect(run.tongbao).toBe(70);
+    // 75 + 10 → 截断到 80
+    expect(purchase(run, { ...HEAL_ITEM, price: 30 })).toBe(true);
+    expect(run.destiny).toBe(60);
+    run.destiny = 75;
+    expect(purchase(run, { ...HEAL_ITEM, price: 30 })).toBe(true);
+    expect(run.destiny).toBe(run.destinyMax);
+    expect(run.tongbao).toBe(10);
+    // 已满后再买被拒绝
+    run.tongbao = 100;
+    expect(purchase(run, { ...HEAL_ITEM, price: 30 })).toBe(false);
+    expect(run.tongbao).toBe(100);
+  });
+
+  it('shopPurchaseBlockReason：与 purchase 判定一致（通宝不足/卜辞栏满/天命已满/阵容满/可购）', () => {
+    const run = createNewRun(createRng(1));
+    const charItem: ShopItem = { kind: 'character', characterId: 'zhangfei', price: 75 };
+    const buciItem: ShopItem = { kind: 'buci', buci: { ...HEXAGRAM_CATALOG[3]!.buci, count: 1 }, price: HEXAGRAM_CATALOG[3]!.price };
+    const healItem: ShopItem = { ...HEAL_ITEM, price: 30 };
+    const cardItem: ShopItem = { kind: 'card', card: { uid: 'c1', suit: 'spade', rank: 7, rankLabel: '7', score: 7 }, price: 4 };
+
+    run.tongbao = 200;
+    expect(shopPurchaseBlockReason(run, charItem)).toBeNull();
+    expect(shopPurchaseBlockReason(run, buciItem)).toBeNull();
+    expect(shopPurchaseBlockReason(run, cardItem)).toBeNull();
+    expect(shopPurchaseBlockReason(run, healItem)).toBeNull();
+
+    // 天命已满
+    run.destiny = run.destinyMax;
+    expect(shopPurchaseBlockReason(run, healItem)).toBe('destiny_full');
+    run.destiny = 40;
+
+    // 卜辞栏已满且非同卦
+    run.buciCards = HEXAGRAM_CATALOG.slice(0, 3).map((e) => ({ ...e.buci, count: 1 }));
+    expect(shopPurchaseBlockReason(run, buciItem)).toBe('buci_bar_full');
+    // 同卦可堆叠 → 可购买
+    const stackable: ShopItem = { kind: 'buci', buci: { ...HEXAGRAM_CATALOG[0]!.buci, count: 1 }, price: HEXAGRAM_CATALOG[0]!.price };
+    expect(shopPurchaseBlockReason(run, stackable)).toBeNull();
+
+    // 阵容已满 / 已拥有
+    run.roster = Object.keys(PLAYER_CHARACTERS).slice(0, 10) as typeof run.roster;
+    expect(shopPurchaseBlockReason(run, charItem)).toBe('roster_full');
+    run.roster = ['zhangfei'];
+    expect(shopPurchaseBlockReason(run, charItem)).toBe('owned');
+
+    // 通宝不足优先
+    run.tongbao = 1;
+    expect(shopPurchaseBlockReason(run, charItem)).toBe('insufficient');
+    expect(shopPurchaseBlockReason(run, cardItem)).toBe('insufficient');
+    expect(shopPurchaseBlockReason(run, healItem)).toBe('insufficient');
+  });
 });
 
 describe('扑克牌商品（四象印）', () => {
-  it('cardPrice 按点数定价，带印再加 10', () => {
-    expect(cardPrice({ uid: 'x', suit: 'spade', rank: 7, rankLabel: '7', score: 7 })).toBe(7);
-    expect(cardPrice({ uid: 'x', suit: null, rank: 25, rankLabel: '虎', score: 25 })).toBe(25);
-    expect(cardPrice({ uid: 'x', suit: null, rank: 30, rankLabel: '龍', score: 30 })).toBe(30);
-    expect(cardPrice({ uid: 'x', suit: 'heart', rank: 7, rankLabel: '7', score: 7, seal: 'qinglong' })).toBe(17);
-    expect(cardPrice({ uid: 'x', suit: null, rank: 30, rankLabel: '龍', score: 30, seal: 'xuanwu' })).toBe(40);
+  it('cardPrice 按点数减半：3→2、10→5、K→7、A→8、2→10、虎→12、龙→15', () => {
+    const price = (rank: number): number => cardPrice({ uid: 'x', suit: 'spade', rank, rankLabel: String(rank), score: rank });
+    expect(price(3)).toBe(2);
+    expect(price(4)).toBe(2);
+    expect(price(7)).toBe(4);
+    expect(price(10)).toBe(5);
+    expect(price(11)).toBe(6);
+    expect(price(13)).toBe(7); // K
+    expect(price(15)).toBe(8); // A
+    expect(price(20)).toBe(10); // 2
+    expect(cardPrice({ uid: 'x', suit: null, rank: 25, rankLabel: '虎', score: 25 })).toBe(12);
+    expect(cardPrice({ uid: 'x', suit: null, rank: 30, rankLabel: '龍', score: 30 })).toBe(15);
+  });
+
+  it('cardPrice 带四象印再加 SEAL_PRICE_EXTRA（5）', () => {
+    expect(SEAL_PRICE_EXTRA).toBe(5);
+    expect(cardPrice({ uid: 'x', suit: 'heart', rank: 7, rankLabel: '7', score: 7, seal: 'qinglong' })).toBe(4 + SEAL_PRICE_EXTRA);
+    expect(cardPrice({ uid: 'x', suit: 'heart', rank: 10, rankLabel: '10', score: 10, seal: 'baihu' })).toBe(5 + SEAL_PRICE_EXTRA);
+    expect(cardPrice({ uid: 'x', suit: null, rank: 25, rankLabel: '虎', score: 25, seal: 'zhuque' })).toBe(12 + SEAL_PRICE_EXTRA);
+    expect(cardPrice({ uid: 'x', suit: null, rank: 30, rankLabel: '龍', score: 30, seal: 'xuanwu' })).toBe(15 + SEAL_PRICE_EXTRA);
   });
 
   it('randomShopCard 生成标准牌（54 张范围内），约 25% 带印', () => {
@@ -275,7 +417,7 @@ describe('扑克牌商品（四象印）', () => {
 
   it('purchase 扑克牌通宝不足时状态不变', () => {
     const run = createNewRun(createRng(1));
-    run.tongbao = 3;
+    run.tongbao = 1; // 低于任意扑克牌最低售价（2）
     const card = randomShopCard(createRng(5));
     const item: ShopItem = { kind: 'card', card, price: cardPrice(card) };
     const snapshot = JSON.parse(JSON.stringify(run)) as unknown;
@@ -285,7 +427,7 @@ describe('扑克牌商品（四象印）', () => {
 });
 
 describe('SEAL_PRICE_EXTRA', () => {
-  it('带印加价为 10', () => {
-    expect(SEAL_PRICE_EXTRA).toBe(10);
+  it('带印加价为 5（随卡价砍半同步下调）', () => {
+    expect(SEAL_PRICE_EXTRA).toBe(5);
   });
 });

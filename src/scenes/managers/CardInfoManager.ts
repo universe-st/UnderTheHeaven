@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import type { Card } from '../../models/Card';
 import { SEAL_LABELS, SEAL_DESCRIPTIONS, SEAL_IMAGE_KEYS, SEAL_SOURCE_SIZE } from '../../models/FourSeal';
 import { FONT_FAMILY, DEPTH_OVERLAY, DEPTH_OVERLAY_TEXT, CARD_H } from '../../constants/Layout';
+import { getSafeInsets } from '../../utils/SafeArea';
 
 /**
  * 手牌长按信息小窗。
@@ -27,8 +28,18 @@ const SUIT_LABELS: Record<string, string> = {
   diamond: '方片',
 };
 
-const PANEL_W = 400;
-const PANEL_RADIUS = 8;
+const PANEL_W = 480;
+const PANEL_RADIUS = 10;
+const PAD_X = 26;
+/** 正文 / 说明 28px，行高 36；标题 36px */
+const BODY_FONT = '28px';
+const LINE_H = 36;
+const TITLE_H = 66;
+const SCORE_H = 42;
+const SCORE_CENTER_OFFSET = 20;
+const SEAL_HEAD_H = 42;
+const TEMP_H = 44;
+const BOTTOM_PAD = 14;
 
 export class CardInfoManager {
   private host: CardInfoHost & Phaser.Scene;
@@ -66,7 +77,7 @@ export class CardInfoManager {
 
   /**
    * 在牌的屏幕坐标 (cardX, cardY) 附近弹出信息窗。
-   * 窗口默认显示在牌上方；若放不下则移到牌下方，并始终保持在画布范围内。
+   * 窗口默认显示在牌上方；若放不下则移到牌下方，并始终夹紧在安全区内。
    */
   show(card: Card, cardX: number, cardY: number): void {
     // 立即销毁旧窗口（不走 close() 的淡出动画，避免连续长按被旧窗口阻塞）
@@ -76,8 +87,8 @@ export class CardInfoManager {
     const h = this.host;
     const { width: sw, height: sh } = h.scale;
 
-    // ── 先测量内容高度 ──
-    const measure = h.add.text(0, 0, '', { fontSize: '24px', fontFamily: FONT_FAMILY });
+    // ── 先测量内容高度（与绘制使用同一组字号/行高常量） ──
+    const measure = h.add.text(0, 0, '', { fontSize: BODY_FONT, fontFamily: FONT_FAMILY });
     const wrap = (text: string, maxW: number): string[] => {
       const lines: string[] = [];
       let cur = '';
@@ -96,28 +107,33 @@ export class CardInfoManager {
       return lines;
     };
 
-    const innerW = PANEL_W - 40;
-    let panelH = 60; // 标题区（含底部留白）
-    panelH += 32; // 分数行（2026-08-16 修复：此前漏算该高度，分数行画在面板外被遮罩盖住看不到）
+    const innerW = PANEL_W - PAD_X * 2;
+    let panelH = TITLE_H + SCORE_H;
     let sealLines: string[] = [];
     if (card.seal) {
-      panelH += 34; // 印名行
-      sealLines = wrap(SEAL_DESCRIPTIONS[card.seal], innerW - 34);
-      panelH += sealLines.length * 28 + 8;
+      sealLines = wrap(SEAL_DESCRIPTIONS[card.seal], innerW - 24);
+      panelH += SEAL_HEAD_H + sealLines.length * LINE_H + 10;
     }
     if (card.isTemp) {
-      panelH += 34;
+      panelH += TEMP_H;
     }
-    panelH += 12;
+    panelH += BOTTOM_PAD;
 
-    // ── 定位：优先牌上方，越界则翻到下方并夹紧在屏幕内 ──
+    // ── 定位：优先牌上方，越界则翻到下方，并夹紧在安全区内 ──
+    const insets = getSafeInsets();
+    const minX = Math.max(64, insets.left);
+    const maxX = sw - Math.max(64, insets.right);
+    const minY = Math.max(36, insets.top);
+    const maxY = sh - Math.max(36, insets.bottom);
+    const halfW = PANEL_W / 2;
+
     let px = cardX;
     let py = cardY - CARD_H / 2 - panelH - 14;
-    if (py < 16) {
+    if (py < minY) {
       py = cardY + CARD_H / 2 + 14;
     }
-    px = Phaser.Math.Clamp(px, PANEL_W / 2 + 12, sw - PANEL_W / 2 - 12);
-    py = Phaser.Math.Clamp(py, 16, sh - panelH - 16);
+    px = Phaser.Math.Clamp(px, minX + halfW, Math.max(minX + halfW, maxX - halfW));
+    py = Phaser.Math.Clamp(py, minY, Math.max(minY, maxY - panelH));
 
     const container = h.add.container(0, 0).setDepth(DEPTH_OVERLAY);
     this.window = container;
@@ -132,7 +148,7 @@ export class CardInfoManager {
 
     // 面板（拦截自身区域的点击，避免误关）
     const panel = h.add.graphics();
-    const left = px - PANEL_W / 2;
+    const left = px - halfW;
     const top = py;
     panel.fillStyle(0xf5f0e5, 0.97);
     panel.fillRoundedRect(left, top, PANEL_W, panelH, PANEL_RADIUS);
@@ -142,8 +158,6 @@ export class CardInfoManager {
     container.add(panel);
 
     // ── 标题行：花色 + 点数；王牌显示「龍 大王」/「虎 小王」 ──
-    // 王牌的 rankLabel 为「虎」（rank 25，小王）/「龍」（rank 30，大王），
-    // 旧实现直接用 rankLabel 拼标题会产生「虎 虎」「龍 龍」。
     let titleText: string;
     if (card.suit !== null) {
       titleText = `${SUIT_LABELS[card.suit]} ${card.rankLabel}`;
@@ -151,8 +165,8 @@ export class CardInfoManager {
       const jokerName = card.rank === 30 ? '大王' : '小王';
       titleText = `${card.rankLabel} ${jokerName}`;
     }
-    const title = h.add.text(px, top + 28, titleText, {
-      fontSize: '34px',
+    const title = h.add.text(px, top + 32, titleText, {
+      fontSize: '36px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#2a1008',
@@ -161,57 +175,73 @@ export class CardInfoManager {
     }).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
     container.add(title);
 
+    // 关闭按钮：72×72 热区（触控目标达标）
+    const closeX = left + PANEL_W - 40;
+    const closeY = top + 36;
+    const closeText = h.add.text(closeX, closeY, '✕', {
+      fontSize: '32px',
+      fontFamily: FONT_FAMILY,
+      fontStyle: 'bold',
+      color: '#7a5a3a',
+    }).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
+    const closeZone = h.add.zone(closeX, closeY, 72, 72)
+      .setInteractive({ cursor: 'pointer' }).setDepth(DEPTH_OVERLAY_TEXT);
+    closeZone.on('pointerover', () => closeText.setColor('#2a1008'));
+    closeZone.on('pointerout', () => closeText.setColor('#7a5a3a'));
+    closeZone.on('pointerdown', () => this.close());
+    container.add([closeText, closeZone]);
+
     const divider = h.add.graphics();
     divider.lineStyle(1, 0xd0c4a8, 0.5);
-    divider.lineBetween(left + 18, top + 52, left + PANEL_W - 18, top + 52);
+    divider.lineBetween(left + 20, top + 60, left + PANEL_W - 76, top + 60);
     container.add(divider);
 
     // ── 分数行（牌面分数 score，与点数独立，可能被技能修改） ──
-    let lineY = top + 84;
-    const score = h.add.text(left + 24, lineY, `分数：${card.score}`, {
-      fontSize: '24px',
+    let cursorY = top + TITLE_H;
+    const score = h.add.text(left + PAD_X, cursorY + SCORE_CENTER_OFFSET, `分数：${card.score}`, {
+      fontSize: BODY_FONT,
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#4a3a22',
     }).setOrigin(0, 0.5).setDepth(DEPTH_OVERLAY_TEXT);
     container.add(score);
-    lineY += 32;
+    cursorY += SCORE_H;
 
     // ── 四象印：印图 + 印名 + 效果描述 ──
     if (card.seal) {
       const sealKey = SEAL_IMAGE_KEYS[card.seal];
-      const sealImg = h.add.image(left + 26, lineY + 10, sealKey);
+      const sealImg = h.add.image(left + PAD_X + 18, cursorY + SEAL_HEAD_H / 2, sealKey);
       sealImg.setScale(48 / SEAL_SOURCE_SIZE);
       sealImg.setDepth(DEPTH_OVERLAY_TEXT);
       container.add(sealImg);
 
-      const sealName = h.add.text(left + 56, lineY, `【${SEAL_LABELS[card.seal]}】`, {
-        fontSize: '24px',
+      const sealName = h.add.text(left + PAD_X + 46, cursorY + SEAL_HEAD_H / 2, `【${SEAL_LABELS[card.seal]}】`, {
+        fontSize: BODY_FONT,
         fontFamily: FONT_FAMILY,
         fontStyle: 'bold',
         color: '#7a4e1a',
       }).setOrigin(0, 0.5).setDepth(DEPTH_OVERLAY_TEXT);
       container.add(sealName);
+      cursorY += SEAL_HEAD_H;
 
-      lineY += 30;
       for (const line of sealLines) {
-        const desc = h.add.text(left + 56, lineY, line, {
-          fontSize: '22px',
+        const desc = h.add.text(left + PAD_X + 20, cursorY + LINE_H / 2, line, {
+          fontSize: BODY_FONT,
           fontFamily: FONT_FAMILY,
           color: '#4a3a22',
           stroke: '#f5f0e2',
           strokeThickness: 1,
         }).setOrigin(0, 0.5).setDepth(DEPTH_OVERLAY_TEXT);
         container.add(desc);
-        lineY += 28;
+        cursorY += LINE_H;
       }
-      lineY += 6;
+      cursorY += 10;
     }
 
     // ── 临时牌提示 ──
     if (card.isTemp) {
-      const tempHint = h.add.text(px, lineY + 6, '临时牌：打出后不进入牌库', {
-        fontSize: '22px',
+      const tempHint = h.add.text(px, cursorY + TEMP_H / 2, '临时牌：打出后不进入牌库', {
+        fontSize: BODY_FONT,
         fontFamily: FONT_FAMILY,
         fontStyle: 'bold',
         color: '#2a4a6a',

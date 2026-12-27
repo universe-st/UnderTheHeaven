@@ -537,7 +537,7 @@ export const ENEMY_CHARACTERS: Record<EnemyCharacterId, EnemyCharacter> = {
     name: '强盗',
     dynasty: '敌军',
     bio: '占山为王的绿林匪众，劫掠商旅、行踪不定。',
-    abilities: [{ skillId: 'qiangdao_jianjing', name: '剪径', description: '伤害系数+1；若你击败对方，随机抢夺其牌库中三张牌' }],
+    abilities: [{ skillId: 'qiangdao_jianjing', name: '剪径', description: '伤害系数+0.5；若你击败对方，随机抢夺其牌库中两张牌' }],
   },
   shizu: {
     id: 'shizu',

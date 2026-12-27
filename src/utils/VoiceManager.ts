@@ -92,6 +92,8 @@ export function getRandomPassVoice(): string {
 export class VoiceManager {
   private static queue: string[] = [];
   private static current: Phaser.Sound.BaseSound | null = null;
+  /** 每次 stop() 递增，使旧场景声音的 complete 回调失效，避免串场继续播放旧队列 */
+  private static generation = 0;
   static reloadSettings(): void {
     // settings are read fresh each call; no caching needed
   }
@@ -109,6 +111,7 @@ export class VoiceManager {
 
     const key = VoiceManager.queue.shift()!;
     const settings = loadAudioSettings();
+    const gen = VoiceManager.generation;
 
     try {
       const sound = scene.sound.add(key, { volume: settings.voiceVolume });
@@ -116,7 +119,9 @@ export class VoiceManager {
       sound.play();
       VoiceManager.current = sound;
       sound.once('complete', () => {
+        if (gen !== VoiceManager.generation) return;
         VoiceManager.current = null;
+        sound.destroy();
         VoiceManager.flush(scene);
       });
     } catch (err) {
@@ -127,11 +132,13 @@ export class VoiceManager {
   }
 
   static stop(): void {
+    VoiceManager.generation += 1;
     VoiceManager.queue.length = 0;
     if (VoiceManager.current) {
-      VoiceManager.current.stop();
-      VoiceManager.current.destroy();
+      const current = VoiceManager.current;
       VoiceManager.current = null;
+      try { current.stop(); } catch { /* already stopped */ }
+      try { current.destroy(); } catch { /* already destroyed */ }
     }
   }
 

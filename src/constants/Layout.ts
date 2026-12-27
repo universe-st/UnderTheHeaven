@@ -47,6 +47,93 @@ export const PATTERN_BTN_W = 180;
 export const PATTERN_BTN_H = 72;
 export const PATTERN_BTN_GAP = 230;
 
+// ── 战斗顶部/底部信息栏（安全区布局，供 InfoBarManager 与 HealthBarManager 共用） ──
+export const INFO_BAR_AVATAR_FRAME = 80;
+export const INFO_BAR_AVATAR_DISPLAY = 68;
+export const INFO_BAR_AVATAR_GAP_AFTER = 32;
+export const INFO_BAR_HEIGHT = 36;
+export const INFO_BAR_DECK_GAP = 24;
+/** 敌方信息栏在画布顶部所占的竖直带（底部不得压住敌方手牌顶 y=94） */
+export const INFO_BAR_BAND_TOP = 52;
+export const INFO_BAR_BAND_BOTTOM = 88;
+
+export interface BattleInfoBarLayout {
+  /** 传入的左安全边距（画布像素） */
+  leftInset: number;
+  avatarSize: number;
+  avatarDisplaySize: number;
+  /** 敌方头像中心 */
+  avatarX: number;
+  avatarY: number;
+  /** 头像+金框左边界（= 左安全边距） */
+  avatarLeft: number;
+  enemyBarX: number;
+  enemyBarTop: number;
+  barW: number;
+  barH: number;
+  enemyNameX: number;
+  /** 敌方名字中心 y（origin 0, 0.5） */
+  enemyNameY: number;
+  enemyVitalityTextY: number;
+  enemyDeckTextX: number;
+  enemyDeckTextY: number;
+  playerBarTop: number;
+  playerNameX: number;
+  /** 玩家名字顶 y（origin 0, 0） */
+  playerNameY: number;
+  playerVitalityTextY: number;
+  playerDeckTextX: number;
+  playerDeckTextY: number;
+}
+
+/**
+ * 计算战斗信息栏的安全区布局（纯函数，可单测）。
+ * - 头像+边框左边界严格等于 max(0, leftInset)（基准 64px）；
+ * - 血条与敌方名字从“头像右侧 + 32px”开始，玩家信息栏与敌方左对齐；
+ * - 血条宽度按画布宽度比例计算（2400 → 420），不假设画布固定 2400。
+ * 竖直方向：敌方信息栏带 y ∈ [6, 88]，与敌方手牌顶（y=94）保持 6px 间隙。
+ */
+export function computeBattleInfoBarLayout(
+  width: number,
+  height: number,
+  leftInset: number = 64,
+): BattleInfoBarLayout {
+  const safeLeft = Math.max(0, leftInset);
+  const avatarSize = INFO_BAR_AVATAR_FRAME;
+  const avatarX = safeLeft + avatarSize / 2;
+  const avatarY = 46;
+  const enemyBarX = avatarX + avatarSize / 2 + INFO_BAR_AVATAR_GAP_AFTER;
+  const barW = Math.max(200, Math.round(width * 0.175));
+  const barH = INFO_BAR_HEIGHT;
+  const enemyBarTop = INFO_BAR_BAND_TOP;
+  const playerBarTop = Math.round(height - 374);
+  // 牌堆数放在血条内部右侧（origin 1, 0.5 右对齐），避免额外占宽与「提示」按钮重叠
+  const deckTextX = enemyBarX + barW - 12;
+  return {
+    leftInset: safeLeft,
+    avatarSize,
+    avatarDisplaySize: INFO_BAR_AVATAR_DISPLAY,
+    avatarX,
+    avatarY,
+    avatarLeft: avatarX - avatarSize / 2,
+    enemyBarX,
+    enemyBarTop,
+    barW,
+    barH,
+    enemyNameX: enemyBarX,
+    enemyNameY: enemyBarTop - 26,
+    enemyVitalityTextY: enemyBarTop + barH / 2,
+    enemyDeckTextX: deckTextX,
+    enemyDeckTextY: enemyBarTop + barH / 2,
+    playerBarTop,
+    playerNameX: enemyBarX,
+    playerNameY: playerBarTop - 46,
+    playerVitalityTextY: playerBarTop + barH / 2,
+    playerDeckTextX: deckTextX,
+    playerDeckTextY: playerBarTop + barH / 2,
+  };
+}
+
 export const PREP_PANEL_X = 60;
 export const PREP_PANEL_Y = 180;
 export const PREP_PANEL_W = 740;

@@ -1,6 +1,9 @@
 import type { MapNode, NodeType, RunState, BuCiCard } from './RunState';
-import { createNewRun, applyVictory, tongbaoReward, calcDestinyLoss } from './RunState';
+import { createNewRun, applyVictory, tongbaoReward, calcDestinyLoss, ROSTER_MAX } from './RunState';
 import type { PlayerCharacterId } from './Character';
+import { ENEMY_CHARACTERS, PLAYER_CHARACTERS } from './Character';
+import type { GameModeId } from './GameModes';
+import { getGameMode } from './GameModes';
 import { createRng } from '../engine/MapGenerator';
 import {
   adjustBattleReward,
@@ -35,6 +38,70 @@ function migrateBuciCards(buciCards: unknown): BuCiCard[] {
 
 const SAVE_KEY = 'uth_run_save';
 const SAVE_VERSION = 1;
+
+const VALID_NODE_TYPES = new Set(['normal', 'elite', 'boss', 'shop', 'event', 'rest']);
+const BATTLE_NODE_TYPES = new Set(['normal', 'elite', 'boss']);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isValidNode(value: unknown, expectedFloor: number, seenIds: Set<string>): boolean {
+  if (!isRecord(value)) return false;
+  const { id, floor, index, type, enemyId, cleared } = value;
+  if (typeof id !== 'string' || id.length === 0 || seenIds.has(id)) return false;
+  if (!isFiniteNumber(floor) || floor !== expectedFloor) return false;
+  if (!isFiniteNumber(index) || !Number.isInteger(index) || index < 0) return false;
+  if (typeof type !== 'string' || !VALID_NODE_TYPES.has(type)) return false;
+  if (typeof cleared !== 'boolean') return false;
+  if (enemyId !== undefined && (typeof enemyId !== 'string' || !(enemyId in ENEMY_CHARACTERS))) return false;
+  if (BATTLE_NODE_TYPES.has(type) && typeof enemyId !== 'string') return false;
+  seenIds.add(id);
+  return true;
+}
+
+/**
+ * 存档结构校验：在迁移/赋值之前拦截 `run:{}`、`layers:{}`、坏节点、未知阵容等坏档，
+ * 避免进入 MapScene 后因 `run.layers.length` 等抛错而黑屏且坏档残留。
+ */
+export function isValidSaveRun(value: unknown): value is RunState {
+  if (!isRecord(value)) return false;
+  const {
+    floor, destiny, destinyMax, tongbao, cycle,
+    bossKills, battlesWon, roster, cardPool, buciCards, layers,
+  } = value;
+  if (!isFiniteNumber(floor) || !Number.isInteger(floor) || floor < 1) return false;
+  if (!isFiniteNumber(destiny) || destiny < 0) return false;
+  if (!isFiniteNumber(destinyMax) || destinyMax < 1 || destiny > destinyMax) return false;
+  if (!isFiniteNumber(tongbao) || tongbao < 0) return false;
+  // cycle / mode 交给后面的迁移逻辑归一化（旧存档可能为 0 或未知字符串）
+  void cycle;
+  if (!isFiniteNumber(bossKills) || !Number.isInteger(bossKills) || bossKills < 0) return false;
+  if (!isFiniteNumber(battlesWon) || !Number.isInteger(battlesWon) || battlesWon < 0) return false;
+  if (!Array.isArray(roster) || roster.length < 1 || roster.length > ROSTER_MAX) return false;
+  if (!roster.every((id) => typeof id === 'string' && id in PLAYER_CHARACTERS)) return false;
+  if (cardPool !== undefined && !Array.isArray(cardPool)) return false;
+  if (Array.isArray(cardPool) && cardPool.some((c) => !isRecord(c) || typeof c.uid !== 'string' || !isFiniteNumber(c.rank))) return false;
+  if (buciCards !== undefined && !Array.isArray(buciCards)) return false;
+  if (!Array.isArray(layers) || layers.length === 0) return false;
+  const seenIds = new Set<string>();
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    // 章节地图的全局楼层号不一定从 1 开始（无尽第 2 轮从 10 开始），但同层节点 floor 相同且连续递增
+    if (!Array.isArray(layer) || layer.length === 0) return false;
+    const firstFloor = isRecord(layer[0]) ? layer[0].floor : undefined;
+    if (!isFiniteNumber(firstFloor)) return false;
+    if (i > 0 && firstFloor !== (isRecord(layers[i - 1]?.[0]) ? (layers[i - 1]![0] as Record<string, unknown>).floor as number : NaN) + 1) return false;
+    for (const node of layer) {
+      if (!isValidNode(node, firstFloor, seenIds)) return false;
+    }
+  }
+  return true;
+}
 
 interface SaveData {
   version: number;
@@ -116,9 +183,14 @@ export function consumeLastDestinyLoss(): number {
 /**
  * 开启新一局（可选种子，相同种子生成相同地图与初始角色）。
  * `initialCharacter` 为开局三选一确定的初始角色；缺省时随机抽取（原行为）。
+ * `mode` 为征途模式；缺省 'standard'（旧调用保持标准局）。
  */
-export function startNewRun(seed?: number, initialCharacter?: PlayerCharacterId): RunState {
-  currentRun = createNewRun(createRng(seed ?? Date.now()), initialCharacter);
+export function startNewRun(
+  seed?: number,
+  initialCharacter?: PlayerCharacterId,
+  mode: GameModeId = 'standard',
+): RunState {
+  currentRun = createNewRun(createRng(seed ?? Date.now()), initialCharacter, mode);
   pendingInterest = 0;
   pendingBuciNotes = [];
   pendingBattleReward = 0;
@@ -171,7 +243,18 @@ export function load(): boolean {
     if (data.version !== SAVE_VERSION || !data.run) {
       throw new Error('存档版本不符');
     }
+    if (!isValidSaveRun(data.run)) {
+      throw new Error('存档结构损坏');
+    }
     // 兼容旧存档：补充后加入的字段默认值；卜辞栏迁移（旧结构整体作废）
+    // 模式/轮次：模式功能上线前的旧存档没有 mode/cycle，按标准局第 1 轮迁移；
+    // 未知 mode 回退 standard（getGameMode 内部兜底）。
+    const legacyMode = (data.run as { mode?: unknown }).mode;
+    data.run.mode = getGameMode(legacyMode as GameModeId | undefined).id;
+    const legacyCycle = (data.run as { cycle?: unknown }).cycle;
+    data.run.cycle = typeof legacyCycle === 'number' && Number.isFinite(legacyCycle) && legacyCycle >= 1
+      ? Math.floor(legacyCycle)
+      : 1;
     data.run.cardPool ??= [];
     data.run.buciCards = migrateBuciCards(data.run.buciCards);
     data.run.characterMarkers ??= {};
@@ -186,6 +269,7 @@ export function load(): boolean {
     return true;
   } catch {
     clearSave();
+    currentRun = null;
     return false;
   }
 }

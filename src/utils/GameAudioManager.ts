@@ -73,6 +73,11 @@ export class GameAudioManager {
     }
     sfxSet.add(sound);
     sound.once('destroy', () => sfxSet?.delete(sound));
+    // 一次性音效播放完毕即销毁，避免长战斗累积数十上百个 Sound 实例/音频节点
+    sound.once('complete', () => {
+      sfxSet?.delete(sound);
+      sound.destroy();
+    });
 
     return sound;
   }

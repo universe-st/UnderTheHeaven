@@ -3,8 +3,10 @@ import type { PlayerCharacterId, EnemyCharacterId } from './Character';
 import { randomPlayerCharacter } from './Character';
 import { generateMap } from '../engine/MapGenerator';
 import type { Card } from './Card';
+import type { GameModeId } from './GameModes';
+import { BOSS_POOL_PHASE_COUNT, getGameMode } from './GameModes';
 
-export type NodeType = 'normal' | 'elite' | 'boss' | 'shop' | 'event';
+export type NodeType = 'normal' | 'elite' | 'boss' | 'shop' | 'event' | 'rest';
 
 export interface MapNode {
   id: string;
@@ -199,6 +201,10 @@ export function buciSellPrice(card: BuCiCard): number {
 }
 
 export interface RunState {
+  /** 征途模式（quick / standard / endless）；旧存档缺失时由 RunManager.load 补 'standard' */
+  mode: GameModeId;
+  /** 当前轮次：quick/standard 恒为 1；endless 每击败一轮 Boss 后 +1 */
+  cycle: number;
   destiny: number;
   destinyMax: number;
   tongbao: number;
@@ -263,31 +269,70 @@ export const TONGBAO_REWARD: Record<NodeType, { min: number; max: number }> = {
   boss: { min: 40, max: 60 },
   shop: { min: 0, max: 0 },
   event: { min: 0, max: 0 },
+  rest: { min: 0, max: 0 },
 };
 
 /** Boss 层（第 9/18/27/36 层，每 9 层一章） */
 export const BOSS_FLOORS: readonly number[] = [9, 18, 27, 36];
 /** 地图总层数 */
 export const MAP_FLOORS = 36;
+/** 每章层数（每 9 层一个 Boss） */
+export const CHAPTER_FLOORS = 9;
 /** 阵容上限 */
 export const ROSTER_MAX = 10;
 /** 卜辞栏格数上限 */
 export const BUCI_BAR_MAX = 3;
 
+/** 生成某模式第 cycle 轮（章节地图）所需的地图参数 */
+export interface ChapterMapOptions {
+  floors: number;
+  startFloor: number;
+  bossFloors: number[];
+  bossPoolPhase: number;
+}
+
+/**
+ * 某模式第 cycle 轮的地图参数：
+ * - quick：9 层、startFloor 1、Boss [9]、phase 0
+ * - standard：36 层、startFloor 1、Boss [9,18,27,36]、首个 Boss phase 0（后续依次 1/2/3）
+ * - endless：每轮 9 层，startFloor = (cycle-1)*9+1，仅该轮 Boss（startFloor+8），
+ *   Boss 池阶段 = (cycle-1) % 4
+ */
+export function chapterMapOptions(mode: GameModeId, cycle = 1): ChapterMapOptions {
+  const cfg = getGameMode(mode);
+  const safeCycle = Math.max(1, Math.floor(cycle));
+  const startFloor = (safeCycle - 1) * cfg.chapterFloors + 1;
+  const floors = safeCycle === 1 ? cfg.initialFloors : cfg.chapterFloors;
+  const bossFloors: number[] = [];
+  for (let f = startFloor; f < startFloor + floors; f++) {
+    if (f % cfg.bossEvery === 0) bossFloors.push(f);
+  }
+  const phase = ((safeCycle - 1) % BOSS_POOL_PHASE_COUNT + BOSS_POOL_PHASE_COUNT) % BOSS_POOL_PHASE_COUNT;
+  return { floors, startFloor, bossFloors, bossPoolPhase: phase };
+}
+
 /**
  * 开启新一局。`initialCharacter` 指定初始阵容角色（开局三选一）；
  * 缺省时从默认开局池随机抽取（保持原有行为）。
+ * `mode` 缺省为 'standard'（旧调用保持 36 层标准局）。
  */
-export function createNewRun(rng: () => number, initialCharacter?: PlayerCharacterId): RunState {
+export function createNewRun(
+  rng: () => number,
+  initialCharacter?: PlayerCharacterId,
+  mode: GameModeId = 'standard',
+): RunState {
+  const cfg = getGameMode(mode);
   return {
-    destiny: INITIAL_DESTINY,
-    destinyMax: INITIAL_DESTINY_MAX,
+    mode: cfg.id,
+    cycle: 1,
+    destiny: cfg.initialDestiny,
+    destinyMax: cfg.initialDestinyMax,
     tongbao: INITIAL_TONGBAO,
     floor: 1,
     roster: [initialCharacter ?? randomPlayerCharacter(rng)],
     buciCards: [],
     cardPool: [],
-    layers: generateMap(rng),
+    layers: generateMap(rng, chapterMapOptions(cfg.id, 1)),
     bossKills: 0,
     battlesWon: 0,
     characterMarkers: {},
@@ -299,6 +344,38 @@ export function createNewRun(rng: () => number, initialCharacter?: PlayerCharact
     pendingEventBattleReward: 0,
     buciMods: {},
   };
+}
+
+/** 当前模式总层数：quick 9 / standard 36 / endless null（无限，永不“通关”） */
+export function runTotalFloors(run: RunState): number | null {
+  const cfg = getGameMode(run.mode);
+  return cfg.endless ? null : cfg.initialFloors;
+}
+
+/** 当前章节（当前层地图）第一层对应的全局楼层号：标准/快速恒为 1，无尽第 2 轮为 10 */
+export function chapterStartFloor(run: RunState): number {
+  const first = run.layers[0]?.[0]?.floor;
+  if (typeof first === 'number') return first;
+  return (Math.max(1, run.cycle) - 1) * getGameMode(run.mode).chapterFloors + 1;
+}
+
+/** 玩家单场战斗基础气数：500 + 模式加成（快速局 +100 → 600）；事件 vitalityMaxBoost 另行叠加 */
+export function playerBaseVitality(run: RunState): number {
+  return PLAYER_VITALITY + getGameMode(run.mode).playerVitalityBonus;
+}
+
+/** 战绩/结算页进度文本：quick `第 3 / 9 层`；standard `第 3 / 36 层`；endless `第 13 层 · 第 2 轮` */
+export function runProgressText(run: RunState): string {
+  const cfg = getGameMode(run.mode);
+  if (cfg.endless) return `第 ${run.floor} 层 · 第 ${run.cycle} 轮`;
+  return `第 ${Math.min(run.floor, cfg.initialFloors)} / ${cfg.initialFloors} 层`;
+}
+
+/** 地图顶栏进度文本：`快速局 · 第 3/9 层` / `标准局 · 第 3/36 层` / `无尽 · 第 13 层（第 2 轮）` */
+export function runTopBarText(run: RunState): string {
+  const cfg = getGameMode(run.mode);
+  if (cfg.endless) return `无尽 · 第 ${run.floor} 层（第 ${run.cycle} 轮）`;
+  return `${cfg.name} · 第 ${Math.min(run.floor, cfg.initialFloors)}/${cfg.initialFloors} 层`;
 }
 
 /**
@@ -358,6 +435,13 @@ export function applyVictory(
   if (node.type === 'normal' || node.type === 'elite' || node.type === 'boss') {
     run.battlesWon += 1;
   }
+  // 无尽模式：击败本轮 Boss 后自动进入下一轮（生成新一轮 9 层地图，直接站上下一轮第 1 层）
+  if (node.type === 'boss' && getGameMode(run.mode).endless) {
+    run.cycle += 1;
+    const nextOptions = chapterMapOptions(run.mode, run.cycle);
+    run.layers = generateMap(rng, nextOptions);
+    run.floor = nextOptions.startFloor;
+  }
   return { reward, interest };
 }
 
@@ -372,23 +456,43 @@ export function isRunOver(run: RunState): boolean {
   return run.destiny <= 0;
 }
 
-/** 第 36 层最终 Boss 已击破，本局通关 */
+/**
+ * 本局是否通关：
+ * - endless 永远为 false（永不“通关”，只在天命归零时结算）；
+ * - quick/standard：当前 layers 最后一个 Boss 节点已通过即通关（quick 9 层 / standard 36 层，不写死 MAP_FLOORS）。
+ */
 export function isRunComplete(run: RunState): boolean {
-  const finalLayer = run.layers[MAP_FLOORS - 1];
-  return finalLayer?.some((n) => n.type === 'boss' && n.cleared) ?? false;
+  if (getGameMode(run.mode).endless) return false;
+  for (let i = run.layers.length - 1; i >= 0; i--) {
+    const boss = run.layers[i]!.find((n) => n.type === 'boss');
+    if (boss) return boss.cleared;
+  }
+  return false;
 }
 
 /**
  * 敌方气数曲线：normal = 层数×100，elite/boss = 层数×150；
- * 第 36 层最终 Boss 额外 ×1.2 取整（36×150×1.2 = 6480）。非战斗节点为 0。
+ * 标准局第 36 层最终 Boss 额外 ×1.2 取整（36×150×1.2 = 6480）。非战斗节点为 0。
+ * 传入 run 时叠加模式倍率与无尽轮次倍率：
+ *   Math.round(base × enemyVitalityScale × (1 + enemyScalePerCycle × (cycle - 1)))
+ * - quick：基础 ×0.9（第 9 层 Boss = 9×150×0.9 = 1215，无 ×1.2 终章加成）
+ * - endless：每轮 +15%（第 2 轮 Boss 18 = 2700×1.15 = 3105）
+ * - 不传 run 时按标准局单参旧行为（第 36 层 Boss = 6480）。
  */
-export function enemyVitalityFor(node: MapNode): number {
+export function enemyVitalityFor(node: MapNode, run?: RunState): number {
+  let base: number;
   if (node.type === 'normal') {
-    return node.floor * 100;
+    base = node.floor * 100;
+  } else if (node.type === 'elite' || node.type === 'boss') {
+    base = node.floor * 150;
+  } else {
+    return 0;
   }
-  if (node.type === 'elite' || node.type === 'boss') {
-    const base = node.floor * 150;
-    return node.type === 'boss' && node.floor === MAP_FLOORS ? Math.round(base * 1.2) : base;
+  const cfg = getGameMode(run?.mode ?? 'standard');
+  const cycle = Math.max(1, run?.cycle ?? 1);
+  if (node.type === 'boss' && cfg.id === 'standard' && node.floor === MAP_FLOORS) {
+    base = base * 1.2;
   }
-  return 0;
+  const cycleScale = 1 + cfg.enemyScalePerCycle * (cycle - 1);
+  return Math.round(base * cfg.enemyVitalityScale * cycleScale);
 }

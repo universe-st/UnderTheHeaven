@@ -4,6 +4,14 @@ import { GameAudioManager } from '../../utils/GameAudioManager';
 import { VoiceManager } from '../../utils/VoiceManager';
 import { loadAudioSettings, saveAudioSettings } from '../../AudioSettings';
 import { createVolumeSlider } from './VolumeSlider';
+import { getSafeInsets } from '../../utils/SafeArea';
+import {
+  applyAnimationSpeed,
+  getAnimationSpeed,
+  nextAnimationSpeed,
+  setAnimationSpeed,
+} from '../../settings/GameSettings';
+import { animationSpeedRowLabel } from '../../utils/typography';
 
 interface ModalHost {
   readonly scale: Phaser.Scale.ScaleManager;
@@ -30,11 +38,41 @@ export class ModalManager {
     this.scene = host;
   }
 
+  /**
+   * 右上角控件布局（避开手机圆角/刘海安全区）：
+   * - 齿轮按钮：右边界 = 画布宽 - max(64, env(safe-area-inset-right) 换算值)，上边界 = 上安全边距；
+   * - 「牌型」按钮排在齿轮左侧，与齿轮保留 18px 间距；两者都不贴边。
+   */
+  private getTopRightControls(w: number): {
+    gearX: number;
+    gearY: number;
+    gearSize: number;
+    gearRight: number;
+    patternX: number;
+    patternY: number;
+    patternW: number;
+    patternH: number;
+  } {
+    const insets = getSafeInsets();
+    const gearSize = 88;
+    const gearX = w - insets.right - gearSize / 2;
+    const gearY = insets.top + gearSize / 2;
+    const patternW = 180;
+    const patternH = 76;
+    const patternX = gearX - gearSize / 2 - 18 - patternW / 2;
+    return {
+      gearX, gearY, gearSize,
+      gearRight: gearX + gearSize / 2,
+      patternX, patternY: gearY, patternW, patternH,
+    };
+  }
+
   createHandPatternButton(w: number, _h: number): void {
-    const btnX = w - 230;
-    const btnY = 70;
-    const btnW = 180;
-    const btnH = 72;
+    const ctrl = this.getTopRightControls(w);
+    const btnX = ctrl.patternX;
+    const btnY = ctrl.patternY;
+    const btnW = ctrl.patternW;
+    const btnH = ctrl.patternH;
     const radius = 16;
 
     const container = this.host.add.container(0, 0).setDepth(DEPTH_UI);
@@ -90,10 +128,16 @@ export class ModalManager {
     zone.on('pointerout', () => {
       drawNormal();
     });
+    // 防连点：80ms 的延迟打开期间用一次性锁拦截重复 pointerdown（原本靠 modal 非空兜底，
+    // 双击落在延迟窗口内会重复播音/重复排程）。
+    let pendingOpen = false;
     zone.on('pointerdown', () => {
+      if (pendingOpen || this.host.handPatternModal) return;
+      pendingOpen = true;
       GameAudioManager.playSfx(this.scene, 'sfx_button');
       drawPressed();
       this.host.time.delayedCall(80, () => {
+        pendingOpen = false;
         drawNormal();
         this.showHandPatternModal();
       });
@@ -107,10 +151,10 @@ export class ModalManager {
     parent: Phaser.GameObjects.Container,
     x: number, y: number,
     onClick: () => void,
-    zoneSize: number = 52,
+    zoneSize: number = 72,
   ): void {
     const text = this.host.add.text(x, y, '✕', {
-      fontSize: '34px',
+      fontSize: '38px',
       fontFamily: FONT_FAMILY,
       color: '#7a5a3a',
     }).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
@@ -130,8 +174,10 @@ export class ModalManager {
     if (this.host.handPatternModal) return;
 
     const { width: sw, height: sh } = this.host.scale;
-    const modalW = 900;
-    const modalH = 820;
+    // 加宽到 1040，让最长说明（“不小于5张点数连续牌，n为牌数”）34px 单行不溢出面板；
+    // 高度 860 在 1080 画布内上下各留 110px（≥ 36px 安全边距）。
+    const modalW = 1040;
+    const modalH = 860;
     const modalX = (sw - modalW) / 2;
     const modalY = (sh - modalH) / 2;
     const pad = 24;
@@ -157,7 +203,7 @@ export class ModalManager {
     panel.setInteractive(new Phaser.Geom.Rectangle(modalX, modalY, modalW, modalH), Phaser.Geom.Rectangle.Contains);
     container.add(panel);
 
-    const titleY = modalY + 36;
+    const titleY = modalY + 46;
     const title = this.host.add.text(modalX + modalW / 2, titleY, '牌型系数表', {
       fontSize: '48px',
       fontFamily: FONT_FAMILY,
@@ -168,17 +214,17 @@ export class ModalManager {
     }).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
     container.add(title);
 
-    this.createModalCloseButton(container, modalX + modalW - 38, modalY + 22, () => this.closeHandPatternModal());
+    this.createModalCloseButton(container, modalX + modalW - 54, modalY + 50, () => this.closeHandPatternModal());
 
     const col1X = modalX + pad + 6;
-    const col2X = col1X + 160;
-    const col3X = col1X + 410;
-    const headerY = titleY + 38;
+    const col2X = col1X + 170;
+    const col3X = col1X + 440;
+    const headerY = modalY + 100;
     const headerStyle = { fontSize: '38px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#4a2a10' } as const;
 
     const headerBg = this.host.add.graphics();
     headerBg.fillStyle(0xe0d8c8, 0.6);
-    headerBg.fillRect(modalX + pad, headerY - 8, modalW - pad * 2, 36);
+    headerBg.fillRect(modalX + pad, headerY - 28, modalW - pad * 2, 56);
     container.add(headerBg);
 
     container.add(this.host.add.text(col1X, headerY, '牌型', headerStyle).setOrigin(0, 0.5).setDepth(DEPTH_OVERLAY_TEXT));
@@ -187,7 +233,7 @@ export class ModalManager {
 
     const divider = this.host.add.graphics();
     divider.lineStyle(1, 0xc8b898, 0.4);
-    divider.lineBetween(modalX + pad, headerY + 14, modalX + modalW - pad, headerY + 14);
+    divider.lineBetween(modalX + pad, headerY + 30, modalX + modalW - pad, headerY + 30);
     container.add(divider);
 
     interface RowData {
@@ -211,18 +257,19 @@ export class ModalManager {
       { name: '王炸', coeff: '×4', desc: '小王 + 大王' },
     ];
 
-    const rowH = 50;
+    const rowH = 54;
     const nameStyle = { fontSize: '34px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#2a1008' } as const;
     const coeffStyle = { fontSize: '34px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#4a2a10' } as const;
     const descStyle = { fontSize: '34px', fontFamily: FONT_FAMILY, color: '#5a4a30' } as const;
 
+    const rowsTop = headerY + 40;
     rows.forEach((row, i) => {
-      const y = headerY + 34 + i * rowH;
+      const y = rowsTop + i * rowH;
       const isOdd = i % 2 === 1;
       if (isOdd) {
         const rowBg = this.host.add.graphics();
         rowBg.fillStyle(0xe8e0d0, 0.5);
-        rowBg.fillRect(modalX + pad, y - rowH / 2 + 2, modalW - pad * 2, rowH - 3);
+        rowBg.fillRect(modalX + pad, y - rowH / 2 + 2, modalW - pad * 2, rowH - 4);
         container.add(rowBg);
       }
       if (i > 0) {
@@ -237,14 +284,15 @@ export class ModalManager {
       container.add(this.host.add.text(col3X, y, row.desc, descStyle).setOrigin(0, 0.5).setDepth(DEPTH_OVERLAY_TEXT));
     });
 
-    const footerY = headerY + 24 + rows.length * rowH + 16;
+    // 最后一行底 = rowsTop + (n-1)*rowH + rowH/2；页脚分隔线再留 14px
+    const footerY = rowsTop + (rows.length - 1) * rowH + rowH / 2 + 14;
     const footerDivider = this.host.add.graphics();
     footerDivider.lineStyle(1, 0xc8b898, 0.4);
     footerDivider.lineBetween(modalX + pad, footerY, modalX + modalW - pad, footerY);
     container.add(footerDivider);
 
-    const noteStyle = { fontSize: '26px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#5a4a30' } as const;
-    const note2 = this.host.add.text(modalX + pad + 6, footerY + 24, '清空手牌时伤害×5', noteStyle)
+    const noteStyle = { fontSize: '28px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#5a4a30' } as const;
+    const note2 = this.host.add.text(modalX + pad + 6, footerY + 28, '清空手牌时伤害×5', noteStyle)
       .setOrigin(0, 0).setDepth(DEPTH_OVERLAY_TEXT);
     container.add(note2);
 
@@ -272,9 +320,10 @@ export class ModalManager {
   }
 
   createSettingsButton(w: number, _h: number): void {
-    const btnX = w - 72;
-    const btnY = 72;
-    const btnSize = 88;
+    const ctrl = this.getTopRightControls(w);
+    const btnX = ctrl.gearX;
+    const btnY = ctrl.gearY;
+    const btnSize = ctrl.gearSize;
 
     const container = this.host.add.container(0, 0).setDepth(DEPTH_UI);
 
@@ -341,30 +390,54 @@ export class ModalManager {
         ease: 'Sine.easeOut',
       });
     });
+    // 打开/关闭均为同步判定（showSettingsPanel/closeSettingsPanel 内部也有非空守卫），
+    // 面板打开后由全屏 dismissOverlay 接管点击外部关闭，不会重入打开。
     zone.on('pointerdown', () => {
-      GameAudioManager.playSfx(this.scene, 'sfx_button');
       if (this.host.settingsPanel) {
+        GameAudioManager.playSfx(this.scene, 'sfx_button');
         this.closeSettingsPanel();
-      } else {
-        this.showSettingsPanel();
+        return;
       }
+      GameAudioManager.playSfx(this.scene, 'sfx_button');
+      this.showSettingsPanel();
     });
     container.add(zone);
 
     this.host.settingsButton = container;
   }
 
+  /**
+   * 设置下拉（右上齿轮下方）。
+   * 坐标区间复核（逻辑画布固定 2400×1080；1280×600 视口下 FIT 缩放，逻辑坐标不变）：
+   *   牌型按钮 x∈[2050,2230] y∈[42,118]；齿轮 x∈[2248,2336] y∈[36,124]；
+   *   下拉面板 x∈[1916,2336] y∈[140,428]（宽 420、高 12×2 + 88×3 = 288）：
+   *     - 与齿轮/牌型按钮 y 间隔 16px；
+   *     - 与敌方名字/血条（x∈[64,596] y∈[6,88]）x 间隔 1320px；
+   *     - 与角色条（y∈[600,738]）、出牌/提示按钮（y∈[720,800]）、玩家手牌（y≥864）无 y 交集。
+   */
   showSettingsPanel(): void {
     if (this.host.settingsPanel) return;
 
     const { width: sw, height: sh } = this.host.scale;
-    const panelW = 340;
-    const panelH = 180;
-    const panelX = sw - 48;
-    const panelY = 72;
-    const radius = 10;
-    const itemH = 70;
-    const pad = 8;
+    const insets = getSafeInsets();
+    const safeBottom = Math.max(36, insets.bottom);
+    const ctrl = this.getTopRightControls(sw);
+    const panelW = 420;
+    const radius = 14;
+    const itemH = 88;
+    const pad = 12;
+    const itemCount = 3;
+    const panelH = pad * 2 + itemH * itemCount;
+    const rightEdge = ctrl.gearRight;
+    const panelLeft = rightEdge - panelW;
+    let panelTop = ctrl.gearY + ctrl.gearSize / 2 + 16;
+    // 极端小画布：贴底安全边距，不溢出
+    if (panelTop + panelH > sh - safeBottom) {
+      panelTop = Math.max(Math.max(36, insets.top), sh - safeBottom - panelH);
+    }
+    const rowLeft = panelLeft + 10;
+    const rowW = panelW - 20;
+    const centerX = panelLeft + panelW / 2;
 
     const container = this.host.add.container(0, 0).setDepth(DEPTH_OVERLAY);
     this.host.settingsPanel = container;
@@ -376,56 +449,155 @@ export class ModalManager {
     dismissOverlay.on('pointerdown', () => this.closeSettingsPanel());
     container.add(dismissOverlay);
 
+    // 柔和投影：低透明度多层向下扩散
+    const shadow = this.host.add.graphics();
+    shadow.fillStyle(0x000000, 0.05);
+    shadow.fillRoundedRect(panelLeft - 10, panelTop + 5, panelW + 20, panelH + 18, radius + 10);
+    shadow.fillStyle(0x000000, 0.07);
+    shadow.fillRoundedRect(panelLeft - 5, panelTop + 7, panelW + 10, panelH + 12, radius + 6);
+    shadow.fillStyle(0x000000, 0.09);
+    shadow.fillRoundedRect(panelLeft - 1, panelTop + 9, panelW + 2, panelH + 6, radius + 2);
+    container.add(shadow);
+
+    // 面板：深檀底 + 双层金边
     const panel = this.host.add.graphics();
-    panel.fillStyle(0xf5f0e5, 0.98);
-    panel.fillRoundedRect(panelX - panelW, panelY, panelW, panelH, radius);
-    panel.lineStyle(1.5, 0x8a6830, 0.8);
-    panel.strokeRoundedRect(panelX - panelW, panelY, panelW, panelH, radius);
-    panel.setInteractive(new Phaser.Geom.Rectangle(panelX - panelW, panelY, panelW, panelH), Phaser.Geom.Rectangle.Contains);
+    panel.fillStyle(0x1c1008, 0.985);
+    panel.fillRoundedRect(panelLeft, panelTop, panelW, panelH, radius);
+    panel.lineStyle(2, 0xc8a050, 0.95);
+    panel.strokeRoundedRect(panelLeft, panelTop, panelW, panelH, radius);
+    panel.lineStyle(1.2, 0xd4a843, 0.45);
+    panel.strokeRoundedRect(panelLeft + 5, panelTop + 5, panelW - 10, panelH - 10, radius - 4);
+    panel.setInteractive(new Phaser.Geom.Rectangle(panelLeft, panelTop, panelW, panelH), Phaser.Geom.Rectangle.Contains);
     container.add(panel);
 
-    const itemStyle = {
-      fontSize: '32px',
-      fontFamily: FONT_FAMILY,
-      fontStyle: 'bold',
-      color: '#2a1008',
-    } as const;
+    // 行间细分隔线（位于 hover 底板之下）
+    for (let i = 1; i < itemCount; i++) {
+      const dividerY = panelTop + pad + i * itemH;
+      const divider = this.host.add.graphics();
+      divider.lineStyle(1, 0xc8a050, 0.32);
+      divider.lineBetween(rowLeft + 14, dividerY, rowLeft + rowW - 14, dividerY);
+      container.add(divider);
+    }
 
-    const divider = this.host.add.graphics();
-    divider.lineStyle(1, 0xc8b898, 0.4);
-    divider.lineBetween(panelX - panelW + pad, panelY + itemH, panelX - pad, panelY + itemH);
-    container.add(divider);
+    type IconKind = 'volume' | 'speed' | 'home';
+    // 线性图标（Graphics 手绘，不依赖字体是否包含 ♪ / ▶ / ⌂ 等字形）
+    const paintIcon = (g: Phaser.GameObjects.Graphics, kind: IconKind, color: number): void => {
+      g.clear();
+      g.fillStyle(color, 1);
+      g.lineStyle(3, color, 1);
+      if (kind === 'volume') {
+        // 喇叭 + 两道声波
+        g.fillRect(-16, -6, 8, 12);
+        g.beginPath();
+        g.moveTo(-8, -6);
+        g.lineTo(2, -15);
+        g.lineTo(2, 15);
+        g.lineTo(-8, 6);
+        g.closePath();
+        g.fillPath();
+        g.lineStyle(2.5, color, 0.95);
+        g.beginPath();
+        g.arc(3, 0, 8, -Math.PI * 0.3, Math.PI * 0.3, false);
+        g.strokePath();
+        g.beginPath();
+        g.arc(3, 0, 15, -Math.PI * 0.3, Math.PI * 0.3, false);
+        g.strokePath();
+      } else if (kind === 'speed') {
+        // 双三角快进
+        g.fillTriangle(-15, -12, -15, 12, -1, 0);
+        g.fillTriangle(1, -12, 1, 12, 15, 0);
+      } else {
+        // 屋顶 + 屋身 + 门
+        g.lineBetween(-17, -1, 0, -15);
+        g.lineBetween(0, -15, 17, -1);
+        g.strokeRect(-12, -1, 24, 16);
+        g.fillStyle(color, 1);
+        g.fillRect(-3, 5, 6, 10);
+      }
+    };
 
-    const volumeItemY = panelY + itemH / 2;
-    const volumeText = this.host.add.text(panelX - panelW / 2, volumeItemY, '音量设置', itemStyle)
-      .setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
-    container.add(volumeText);
+    const createRow = (
+      index: number,
+      kind: IconKind,
+      label: string,
+      onActivate: (labelText: Phaser.GameObjects.Text) => void,
+    ): void => {
+      const centerY = panelTop + pad + index * itemH + itemH / 2;
+      const top = centerY - itemH / 2;
 
-    const volZone = this.host.add.zone(panelX - panelW / 2, volumeItemY, panelW - pad * 2, itemH)
-      .setInteractive({ cursor: 'pointer' }).setDepth(DEPTH_OVERLAY_TEXT);
-    volZone.on('pointerover', () => volumeText.setColor('#6a4020'));
-    volZone.on('pointerout', () => volumeText.setColor('#2a1008'));
-    volZone.on('pointerdown', () => {
-      GameAudioManager.playSfx(this.scene, 'sfx_button');
+      // hover 高亮底板（默认隐藏）
+      const hover = this.host.add.graphics().setAlpha(0);
+      hover.fillStyle(0x3d2712, 0.96);
+      hover.fillRoundedRect(rowLeft, top + 4, rowW, itemH - 8, 10);
+      hover.lineStyle(1.5, 0xc8a050, 0.8);
+      hover.strokeRoundedRect(rowLeft, top + 4, rowW, itemH - 8, 10);
+      hover.fillStyle(0xd4a843, 0.95);
+      hover.fillRoundedRect(rowLeft + 6, centerY - 18, 4, 36, 2);
+      container.add(hover);
+
+      const iconCx = rowLeft + 44;
+      const iconPlate = this.host.add.graphics();
+      const drawPlate = (hovered: boolean): void => {
+        iconPlate.clear();
+        iconPlate.fillStyle(hovered ? 0x4a2e16 : 0x2a1a0f, 0.96);
+        iconPlate.fillCircle(iconCx, centerY, 23);
+        iconPlate.lineStyle(hovered ? 2 : 1.5, hovered ? 0xffe9b0 : 0xc8a050, hovered ? 1 : 0.65);
+        iconPlate.strokeCircle(iconCx, centerY, 23);
+      };
+      drawPlate(false);
+      container.add(iconPlate);
+
+      const icon = this.host.add.graphics();
+      icon.setPosition(iconCx, centerY);
+      paintIcon(icon, kind, 0xd4a843);
+      container.add(icon);
+
+      const labelText = this.host.add.text(rowLeft + 82, centerY, label, {
+        fontSize: '32px',
+        fontFamily: FONT_FAMILY,
+        fontStyle: 'bold',
+        color: '#f2e6c8',
+        stroke: '#120800',
+        strokeThickness: 3,
+      }).setOrigin(0, 0.5).setDepth(DEPTH_OVERLAY_TEXT);
+      container.add(labelText);
+
+      const zone = this.host.add.zone(centerX, centerY, rowW, itemH)
+        .setInteractive({ cursor: 'pointer' }).setDepth(DEPTH_OVERLAY_TEXT);
+      const setHover = (hovered: boolean): void => {
+        hover.setAlpha(hovered ? 1 : 0);
+        drawPlate(hovered);
+        paintIcon(icon, kind, hovered ? 0xffe9b0 : 0xd4a843);
+        labelText.setColor(hovered ? '#fff3d4' : '#f2e6c8');
+      };
+      zone.on('pointerover', () => setHover(true));
+      zone.on('pointerout', () => setHover(false));
+      zone.on('pointerdown', () => {
+        GameAudioManager.playSfx(this.scene, 'sfx_button');
+        onActivate(labelText);
+      });
+      container.add(zone);
+    };
+
+    // ── 第 1 行：音量设置 ──
+    createRow(0, 'volume', '音量设置', () => {
       this.closeSettingsPanel();
       this.showVolumeSettings();
     });
-    container.add(volZone);
 
-    const menuItemY = panelY + itemH + itemH / 2;
-    const menuText = this.host.add.text(panelX - panelW / 2, menuItemY, '返回主菜单', itemStyle)
-      .setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
-    container.add(menuText);
+    // ── 第 2 行：动画速度（循环切换 1× → 1.5× → 2× → 3×） ──
+    createRow(1, 'speed', animationSpeedRowLabel(getAnimationSpeed()), (labelText) => {
+      const next = nextAnimationSpeed(getAnimationSpeed());
+      setAnimationSpeed(next);
+      // 立即生效：tweens 与计时器统一按新倍率运行（与 MenuScene 共享同一设置）
+      applyAnimationSpeed(this.scene);
+      labelText.setText(animationSpeedRowLabel(next));
+    });
 
-    const menuZone = this.host.add.zone(panelX - panelW / 2, menuItemY, panelW - pad * 2, itemH)
-      .setInteractive({ cursor: 'pointer' }).setDepth(DEPTH_OVERLAY_TEXT);
-    menuZone.on('pointerover', () => menuText.setColor('#6a4020'));
-    menuZone.on('pointerout', () => menuText.setColor('#2a1008'));
-    menuZone.on('pointerdown', () => {
-      GameAudioManager.playSfx(this.scene, 'sfx_button');
+    // ── 第 3 行：返回主菜单 ──
+    createRow(2, 'home', '返回主菜单', () => {
       this.showReturnConfirmModal();
     });
-    container.add(menuZone);
 
     container.setAlpha(0);
     this.host.tweens.add({
@@ -454,8 +626,8 @@ export class ModalManager {
     if (this.host.volumeSettingsModal) return;
 
     const { width: sw, height: sh } = this.host.scale;
-    const modalW = 520;
-    const modalH = 360;
+    const modalW = 560;
+    const modalH = 410;
     const modalX = (sw - modalW) / 2;
     const modalY = (sh - modalH) / 2;
     const radius = 12;
@@ -483,9 +655,9 @@ export class ModalManager {
     topGoldLine.fillRoundedRect(modalX + 16, modalY, modalW - 32, 2, 1);
     container.add(topGoldLine);
 
-    const titleY = modalY + 42;
+    const titleY = modalY + 48;
     const title = this.host.add.text(modalX + modalW / 2, titleY, '音量设置', {
-      fontSize: '36px',
+      fontSize: '40px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#2a1008',
@@ -496,13 +668,14 @@ export class ModalManager {
 
     const titleDivider = this.host.add.graphics();
     titleDivider.lineStyle(1, 0xd4c498, 0.5);
-    titleDivider.lineBetween(modalX + pad, titleY + 18, modalX + modalW - pad, titleY + 18);
+    titleDivider.lineBetween(modalX + pad, titleY + 30, modalX + modalW - pad, titleY + 30);
     container.add(titleDivider);
 
+    // 关闭按钮 72×72（触控目标达标），✕ 字号 36px
     const closeBtnW = 72;
-    const closeBtnH = 36;
-    const closeBtnX = modalX + modalW - closeBtnW / 2 - 14;
-    const closeBtnY = modalY + 20;
+    const closeBtnH = 72;
+    const closeBtnX = modalX + modalW - closeBtnW / 2 - 16;
+    const closeBtnY = modalY + 50;
     const closeBtnGfx = this.host.add.graphics();
     closeBtnGfx.fillStyle(0xf5f0e5, 0.9);
     closeBtnGfx.fillRoundedRect(closeBtnX - closeBtnW / 2, closeBtnY - closeBtnH / 2, closeBtnW, closeBtnH, 8);
@@ -511,9 +684,11 @@ export class ModalManager {
     container.add(closeBtnGfx);
 
     const closeText = this.host.add.text(closeBtnX, closeBtnY, '✕', {
-      fontSize: '24px',
+      fontSize: '36px',
       fontFamily: FONT_FAMILY,
       color: '#7a5a3a',
+      stroke: '#f5f0e2',
+      strokeThickness: 1,
     }).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
     const closeZone = this.host.add.zone(closeBtnX, closeBtnY, closeBtnW, closeBtnH)
       .setInteractive({ cursor: 'pointer' }).setDepth(DEPTH_OVERLAY_TEXT);
@@ -541,12 +716,13 @@ export class ModalManager {
 
     const settings = loadAudioSettings();
 
-    const trackW = 360;
+    const trackW = 380;
     const sliderX = modalX + (modalW - trackW) / 2;
     const labelX = sliderX;
-    const bgmSliderY = titleY + 60;
-    const sfxSliderY = bgmSliderY + 64;
-    const voiceSliderY = sfxSliderY + 64;
+    // 每行间距 96px：标签 30px + 轨道/手柄 + 64px 触控热区，相邻行热区不重叠
+    const bgmSliderY = titleY + 96;
+    const sfxSliderY = bgmSliderY + 96;
+    const voiceSliderY = sfxSliderY + 96;
 
     createVolumeSlider(
       this.scene, container, labelX, bgmSliderY, sliderX, trackW,
@@ -609,8 +785,8 @@ export class ModalManager {
     if (this.host.returnConfirmModal) return;
 
     const { width: sw, height: sh } = this.host.scale;
-    const modalW = 400;
-    const modalH = 200;
+    const modalW = 560;
+    const modalH = 310;
     const modalX = (sw - modalW) / 2;
     const modalY = (sh - modalH) / 2;
     const radius = 12;
@@ -632,8 +808,8 @@ export class ModalManager {
     panel.setInteractive(new Phaser.Geom.Rectangle(modalX, modalY, modalW, modalH), Phaser.Geom.Rectangle.Contains);
     container.add(panel);
 
-    const title = this.host.add.text(modalX + modalW / 2, modalY + 48, '确认返回主菜单？', {
-      fontSize: '34px',
+    const title = this.host.add.text(modalX + modalW / 2, modalY + 68, '确认返回主菜单？', {
+      fontSize: '40px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#2a1008',
@@ -642,8 +818,8 @@ export class ModalManager {
     }).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
     container.add(title);
 
-    const subtitle = this.host.add.text(modalX + modalW / 2, modalY + 84, '当前对局进度将丢失', {
-      fontSize: '26px',
+    const subtitle = this.host.add.text(modalX + modalW / 2, modalY + 122, '当前对局进度将丢失', {
+      fontSize: '28px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#8a4020',
@@ -652,11 +828,11 @@ export class ModalManager {
     }).setOrigin(0.5).setDepth(DEPTH_OVERLAY_TEXT);
     container.add(subtitle);
 
-    const btnW = 120;
-    const btnH = 44;
-    const btnY = modalY + 136;
+    const btnW = 200;
+    const btnH = 72;
+    const btnY = modalY + 226;
 
-    const cancelBtnX = modalX + modalW / 2 - 80;
+    const cancelBtnX = modalX + modalW / 2 - 120;
     const cancelBg = this.host.add.graphics();
     cancelBg.fillStyle(0xe8dcc8, 1);
     cancelBg.fillRoundedRect(cancelBtnX - btnW / 2, btnY - btnH / 2, btnW, btnH, 8);
@@ -665,7 +841,7 @@ export class ModalManager {
     container.add(cancelBg);
 
     const cancelText = this.host.add.text(cancelBtnX, btnY, '取消', {
-      fontSize: '30px',
+      fontSize: '32px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#5a4a30',
@@ -680,7 +856,7 @@ export class ModalManager {
     });
     container.add(cancelZone);
 
-    const confirmBtnX = modalX + modalW / 2 + 80;
+    const confirmBtnX = modalX + modalW / 2 + 120;
     const confirmBg = this.host.add.graphics();
     confirmBg.fillStyle(0xc8a878, 1);
     confirmBg.fillRoundedRect(confirmBtnX - btnW / 2, btnY - btnH / 2, btnW, btnH, 8);
@@ -689,7 +865,7 @@ export class ModalManager {
     container.add(confirmBg);
 
     const confirmText = this.host.add.text(confirmBtnX, btnY, '确认', {
-      fontSize: '30px',
+      fontSize: '32px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#1a0a04',

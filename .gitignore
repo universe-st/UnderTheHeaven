@@ -21,3 +21,9 @@ reasonix.toml
 # Python 字节码
 __pycache__/
 *.pyc
+
+# meow-memory 本地记忆库
+.dsh-meow/
+
+# 本地 QA 截图 / 审查产物（体积大，不入库）
+/artifacts/

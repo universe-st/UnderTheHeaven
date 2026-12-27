@@ -7,7 +7,7 @@
  * 设计定稿：docs/design/game/16-六十四卦卜辞牌设计.md（§16.5 效果 kind 清单）。
  */
 import type { RunState, BuCiCard, BuCiEffect, NodeType, BuciModifiers, MapNode } from '../models/RunState';
-import { getBuciMods, applyVictory, MAP_FLOORS, ROSTER_MAX } from '../models/RunState';
+import { getBuciMods, applyVictory, ROSTER_MAX } from '../models/RunState';
 import type { PlayerCharacterId } from '../models/Character';
 import { PLAYER_CHARACTER_LIST } from '../models/Character';
 import type { Card } from '../models/Card';
@@ -686,12 +686,20 @@ export function resolvePassAnyNode(run: RunState, node: MapNode): { reward: numb
 
 /**
  * 雷泽归妹：跳过本层剩余节点，直接推进一层（被跳节点不结算奖励）。
- * 已在最后一层（36）时不可用，返回 null 不消耗。
+ * 已在当前章节/无尽轮次的最后一层，或当前层为 Boss 层时不可用，返回 null 不消耗。
+ * 注意：快速局（9 层）、标准局（36 层）与无尽模式（每轮 9 层、全局层号递增）的
+ * 终点不同，因此不能再用固定的 36 层常量判断。
  */
 export function resolveAdvanceFloor(run: RunState): number | null {
   const card = findBuci(run, 'hex_lei_ze_gui_mei');
   if (!card) return null;
-  if (run.floor >= MAP_FLOORS) return null;
+  const chapterFloors = run.layers.flat().map((n) => n.floor);
+  const lastFloor = chapterFloors.length > 0 ? Math.max(...chapterFloors) : run.floor;
+  if (run.floor >= lastFloor) return null;
+  // Boss 层不可被跳过：即使还有后续章节，也不能用雷泽归妹绕过当前 Boss
+  const onBossFloor = run.layers.some((layer) =>
+    layer.some((n) => n.floor === run.floor && n.type === 'boss'));
+  if (onBossFloor) return null;
   for (const layer of run.layers) {
     for (const n of layer) {
       if (!n.cleared && n.floor === run.floor) n.cleared = true;

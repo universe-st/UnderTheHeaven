@@ -8,6 +8,8 @@ import { RunEndScene } from './scenes/RunEndScene';
 import { TestSelectScene } from './scenes/TestSelectScene';
 import { HallOfFameScene } from './scenes/HallOfFameScene';
 import { StartSelectScene } from './scenes/StartSelectScene';
+import { ModeSelectScene } from './scenes/ModeSelectScene';
+import { TutorialScene } from './scenes/TutorialScene';
 
 export const gameConfig: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
@@ -18,5 +20,17 @@ export const gameConfig: Phaser.Types.Core.GameConfig = {
     mode: Phaser.Scale.FIT,
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
-  scene: [LoadingScene, MenuScene, GameScene, MapScene, ShopScene, RunEndScene, TestSelectScene, HallOfFameScene, StartSelectScene]
+  scene: [
+    LoadingScene,
+    MenuScene,
+    GameScene,
+    MapScene,
+    ShopScene,
+    RunEndScene,
+    TestSelectScene,
+    HallOfFameScene,
+    StartSelectScene,
+    ModeSelectScene,
+    TutorialScene,
+  ],
 };

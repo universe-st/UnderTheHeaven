@@ -19,13 +19,13 @@ export function createVolumeSlider(
   onChange: (value: number) => void,
 ): void {
   const trackH = 10;
-  const handleR = 16;
+  const handleR = 18;
   const trackColor = 0xd8d0c0;
   const fillColor1 = 0xc8a040;
   const fillColor2 = 0x8a6830;
 
   const labelText = scene.add.text(labelX, y - 18, label, {
-    fontSize: '28px',
+    fontSize: '30px',
     fontFamily: FONT_FAMILY,
     fontStyle: 'bold',
     color: '#3a2010',
@@ -48,7 +48,7 @@ export function createVolumeSlider(
   parent.add(fillGfx);
 
   const valueText = scene.add.text(trackX + trackW, y - 18, `${Math.round(initialValue * 100)}%`, {
-    fontSize: '24px',
+    fontSize: '26px',
     fontFamily: FONT_FAMILY,
     fontStyle: 'bold',
     color: '#3a2010',
@@ -59,6 +59,7 @@ export function createVolumeSlider(
   handleGfx.setDepth(DEPTH_OVERLAY_TEXT);
   parent.add(handleGfx);
 
+  // 热区：宽覆盖整条轨道（含手柄外扩），高 96px（≥ 72px 触控基线）
   const handleZone = scene.add.zone(trackRectX + trackW / 2, trackY, trackW + handleR * 4, handleR * 6)
     .setInteractive({ cursor: 'pointer' })
     .setDepth(DEPTH_OVERLAY_TEXT);
@@ -96,9 +97,16 @@ export function createVolumeSlider(
   updateUI(initialValue);
 
   let dragging = false;
+  const endDrag = () => {
+    dragging = false;
+    scene.input.off('pointerup', endDrag);
+  };
 
   handleZone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
     dragging = true;
+    // 仅在拖拽期间监听全局 pointerup，结束后立即解绑，避免反复打开面板累积监听器
+    scene.input.off('pointerup', endDrag);
+    scene.input.on('pointerup', endDrag);
     const ratio = (pointer.x - trackRectX) / trackW;
     updateUI(ratio);
   });
@@ -110,10 +118,6 @@ export function createVolumeSlider(
   });
 
   handleZone.on('pointerup', () => {
-    dragging = false;
-  });
-
-  scene.input.on('pointerup', () => {
-    dragging = false;
+    endDrag();
   });
 }

@@ -158,7 +158,7 @@ export function createPokerCardVisual(
     }
 
     const label = scene.add.text(0, halfH - 22, 'JOKER', {
-      fontSize: '18px',
+      fontSize: '26px',
       fontFamily: FONT_FAMILY,
       fontStyle: 'bold',
       color: '#6a4a18',
