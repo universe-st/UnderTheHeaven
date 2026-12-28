@@ -266,11 +266,11 @@ describe('describeChoiceHint 收益/风险预览', () => {
     expect(rewarded.text).toBe('进入战斗 · 胜后通宝 +70');
   });
 
-  it('卦象修正预览与结算规则一致：雷水解减半 / 雷火丰翻倍 / 山水蒙挡损', () => {
+  it('卦象修正预览与结算规则一致：雷水解免除 / 雷火丰翻倍 / 山水蒙挡损', () => {
     const jieRun = makeRun(1, { tongbao: 100, destiny: 50 });
     jieRun.buciCards = [buciCard('hex_lei_shui_jie')];
-    expect(describeChoiceHint(jieRun, choiceOf('suanming_xiansheng', 0)).text).toContain('花 5 通宝');
-    expect(describeChoiceHint(jieRun, choiceOf('suanming_xiansheng', 1)).text).toBe('花 8 通宝 · 获得随机卜辞');
+    expect(describeChoiceHint(jieRun, choiceOf('suanming_xiansheng', 0)).text).toContain('花 0 通宝');
+    expect(describeChoiceHint(jieRun, choiceOf('suanming_xiansheng', 1)).text).toBe('花 0 通宝 · 获得随机卜辞');
     // 预览不消耗卦象
     expect(jieRun.buciCards).toHaveLength(1);
 

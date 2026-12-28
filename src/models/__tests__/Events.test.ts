@@ -498,11 +498,11 @@ describe('事件通宝章节倍率', () => {
     expect(run.buciCards).toHaveLength(0);
   });
 
-  it('雷水解减半事件代价（10→5），与结算一致', () => {
+  it('雷水解免除事件代价（10→0），与结算一致', () => {
     const run = makeRun(1, { tongbao: 100, destiny: 50 });
     run.buciCards = [buciCard('hex_lei_shui_jie')];
     applyEventChoice(run, eventById('suanming_xiansheng'), 0, () => 0.1);
-    expect(run.tongbao).toBe(95);
+    expect(run.tongbao).toBe(100);
     expect(run.destiny).toBe(65);
     expect(run.buciCards).toHaveLength(0);
   });

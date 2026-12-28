@@ -66,7 +66,7 @@ export type BuCiEffect =
   | { kind: 'destiny_shield'; amount: number } // 艮为山
   | { kind: 'heal_and_shield'; heal: number; shield: number } // 山火贲
   | { kind: 'shield_power_up_next'; percent: number } // 山地剥：下一次获得护盾 +50%
-  | { kind: 'defeat_loss_half' } // 山风蛊
+  | { kind: 'defeat_loss_half'; refund?: number } // 山风蛊：扣减减半，可选返还通宝
   | { kind: 'first_defeat_no_loss' } // 山雷颐
   | { kind: 'defeat_loss_to_max'; maxDown: number } // 火水未济
   | { kind: 'block_event_destiny_loss' } // 山水蒙
@@ -85,7 +85,7 @@ export type BuCiEffect =
   | { kind: 'skip_battle'; amount: number } // 天山遁
   | { kind: 'pass_any_node' } // 震为雷
   | { kind: 'advance_floor' } // 雷泽归妹
-  | { kind: 'event_cost_half' } // 雷水解
+  | { kind: 'event_cost_waive' } // 雷水解：事件代价免除
   | { kind: 'event_tongbao_mult'; mult: number } // 雷火丰
   // ── 阵容 / 招募（地宫） ──
   | { kind: 'remove_character'; amount: number } // 天风姤
@@ -96,15 +96,13 @@ export type BuCiEffect =
   // ── 通宝 / 经济（水宫） ──
   | { kind: 'tongbao_gain'; amount: number } // 坎为水
   | { kind: 'tongbao_gain_discount'; amount: number; nextShopDiscount: number } // 水火既济
-  | { kind: 'sell_full_price' } // 水天需
+  | { kind: 'sell_full_price'; bonus?: number } // 水天需：本次出售返全价，可额外加通宝
   | { kind: 'sell_bonus'; percent: number } // 地山谦
   | { kind: 'shop_discount_next'; percent: number } // 水地比：下一次商店商品 -15%
   | { kind: 'cashback_next'; percent: number } // 水泽节：下一次购买返还 10%
-  | { kind: 'refresh_free' } // 水山蹇
-  | { kind: 'refresh_fixed_next'; price: number } // 雷风恒：下一次刷新费用固定
+  | { kind: 'refresh_free'; count?: number } // 水山蹇：免费刷新次数（缺省 1）
   | { kind: 'tongbao_per_node_next'; amount: number } // 水雷屯：下一次进节点
   | { kind: 'tongbao_per_shop_next'; amount: number } // 水风井：下一次进店
-  | { kind: 'replace_shop_item' } // 泽火革
   // ── 战斗奖励（雷宫·火宫） ──
   | { kind: 'battle_reward_mult'; mult: number } // 雷地豫
   | { kind: 'boss_reward_mult'; mult: number } // 雷天大壮
@@ -120,7 +118,7 @@ export type BuCiEffect =
   | { kind: 'remove_cards_for_tongbao'; max: number; per: number } // 巽为风
   | { kind: 'copy_card_to_pool'; count: number } // 风火家人
   | { kind: 'extra_card_on_buy_next'; count: number } // 风天小畜：下一次买扑克牌额外+牌（一次性）
-  | { kind: 'card_buy_discount_next'; amount: number } // 风雷益：下一次买扑克牌价-
+  | { kind: 'card_buy_discount_next'; amount: number; extraCards?: number } // 风雷益：下一次买扑克牌减免（最高免单）+ 额外随机牌
   | { kind: 'seal_chance_up_next'; percent: number } // 风山渐：下一次商店带印概率+
   // ── 局内（战斗状态，共 5 张） ──
   | { kind: 'vitality_up_next_battle'; amount: number } // 离为火：下一场战斗气数上限+（一次性）

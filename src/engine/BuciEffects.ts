@@ -168,15 +168,17 @@ export function applyDirectEffect(run: RunState, effect: BuCiEffect): string {
       if (unrecruited.length === 0) return '阵容已无未招募角色';
       const pick = unrecruited[Math.floor(Math.random() * unrecruited.length)]!;
       run.roster.push(pick.id);
-      return `招募【${pick.name}】入阵容`;
+      const extra = triggerRecruitHooks(run);
+      return [`招募【${pick.name}】入阵容`, ...extra].join('，');
     }
     case 'recruit_discount': {
       applyMods(run, { recruitDiscount: Math.max(getBuciMods(run).recruitDiscount, effect.percent) });
       return `下次招募费用 -${effect.percent}%`;
     }
     case 'refresh_free': {
-      applyMods(run, { freeRefreshCount: getBuciMods(run).freeRefreshCount + 1 });
-      return '商店刷新免费 1 次';
+      const count = effect.count ?? 1;
+      applyMods(run, { freeRefreshCount: getBuciMods(run).freeRefreshCount + count });
+      return `商店刷新免费 ${count} 次`;
     }
     case 'vitality_up_next_battle': {
       applyMods(run, { vitalityUpNextBattle: getBuciMods(run).vitalityUpNextBattle + effect.amount });
@@ -195,10 +197,19 @@ export function applyDirectEffect(run: RunState, effect: BuCiEffect): string {
  * 主动使用纯数值类卦象，应用并消耗。
  * 返回效果文本；无此卦、非主动或不可用返回 null。
  */
+export function simpleActiveBlockReason(run: RunState, card: BuCiCard): string | null {
+  if (card.effect.kind === 'instant_recruit') {
+    if (run.roster.length >= ROSTER_MAX) return '阵容已满，无法招募';
+    if (PLAYER_CHARACTER_LIST.every((c) => run.roster.includes(c.id))) return '已无未招募角色';
+  }
+  return null;
+}
+
 export function useSimpleActive(run: RunState, id: string): string | null {
   const card = findBuci(run, id);
   if (card?.type !== 'active') return null;
   if (!isSimpleActiveEffect(card.effect)) return null;
+  if (simpleActiveBlockReason(run, card) !== null) return null;
   const desc = applyDirectEffect(run, card.effect);
   consumeBuci(run, id);
   // 泽山咸：使用其他主动卦时额外回 5 天命（触发即消耗）
@@ -434,15 +445,23 @@ export function mitigateDefeat(run: RunState, loss: number): { loss: number; not
   const weiJi = findBuci(run, 'hex_huo_shui_wei_ji');
   if (weiJi?.effect.kind === 'defeat_loss_to_max') {
     run.destinyMax = Math.max(1, run.destinyMax - weiJi.effect.maxDown);
+    // 上限降低后当前天命不得高于上限（否则存档校验 isValidSaveRun 会判坏档并清档）
+    run.destiny = Math.min(run.destiny, run.destinyMax);
     consumeBuci(run, weiJi.id);
     notes.push(`【火水未济】天命上限 -${weiJi.effect.maxDown}，免扣天命`);
     return { loss: 0, notes };
   }
   const gu = findBuci(run, 'hex_shan_feng_gu');
-  if (gu) {
+  if (gu?.effect.kind === 'defeat_loss_half') {
     consumeBuci(run, gu.id);
     loss = Math.ceil(loss / 2);
-    notes.push('【山风蛊】扣减减半');
+    const refund = gu.effect.refund ?? 0;
+    if (refund > 0) {
+      run.tongbao += refund;
+      notes.push(`【山风蛊】扣减减半，返还 ${refund} 通宝`);
+    } else {
+      notes.push('【山风蛊】扣减减半');
+    }
   }
   const mods = getBuciMods(run);
   if (mods.destinyShield > 0 && loss > 0) {
@@ -485,13 +504,13 @@ export function triggerSkipBattle(run: RunState): string | null {
   return `【天山遁】跳过战斗，天命 +${amount}`;
 }
 
-/** 雷水解：事件扣天命/通宝类代价减半（一次）。命中则消耗并返回修正后代价。 */
-export function applyEventCostHalf(run: RunState, cost: number): number {
+/** 雷水解：事件扣天命/通宝类代价免除（一次）。命中则消耗并返回修正后代价。 */
+export function applyEventCostWaive(run: RunState, cost: number): number {
   if (cost <= 0) return cost;
   const card = findBuci(run, 'hex_lei_shui_jie');
   if (!card) return cost;
   consumeBuci(run, card.id);
-  return Math.max(0, Math.ceil(cost / 2));
+  return 0;
 }
 
 /** 雷火丰：事件节点获得通宝奖励时翻倍（一次）。命中则消耗并返回修正后奖励。 */
@@ -543,8 +562,8 @@ export function applyNodeEnterHooks(run: RunState): string | null {
 
 /**
  * 进店时触发的卦象（全部一次性：触发即结算并消耗，不留常驻）：
- * 水风井 进店 +N 通宝 / 泽雷随 进店回 N 天命 / 水地比 下一次商店商品 -15% /
- * 雷诺恒 下一次刷新价固定（由刷新按钮按 refreshFixed 结算后清除）。
+ * 水风井 / 雷风恒 进店 +N 通宝 / 泽雷随 进店回 N 天命 / 水地比 下一次商店商品 -15% /
+ * 风山渐 下一次商店带印概率 +N%。
  * 返回提示数组。
  */
 export function applyShopEnterHooks(run: RunState): string[] {
@@ -563,10 +582,10 @@ export function applyShopEnterHooks(run: RunState): string[] {
     notes.push(`【泽雷随】进店回 ${sui.effect.amount} 天命`);
   }
   const heng = findBuci(run, 'hex_lei_feng_heng');
-  if (heng?.effect.kind === 'refresh_fixed_next') {
-    applyMods(run, { refreshFixed: heng.effect.price });
+  if (heng?.effect.kind === 'tongbao_per_shop_next') {
+    run.tongbao += heng.effect.amount;
     consumeBuci(run, heng.id);
-    notes.push(`【雷风恒】下一次刷新费固定为 ${heng.effect.price} 通宝`);
+    notes.push(`【雷风恒】进店 +${heng.effect.amount} 通宝`);
   }
   const jian = findBuci(run, 'hex_feng_shan_jian');
   if (jian?.effect.kind === 'seal_chance_up_next') {
@@ -589,8 +608,8 @@ export function applyShopEnterHooks(run: RunState): string[] {
 export function applyBuciSellHooks(run: RunState, baseRefund: number): number {
   let refund = baseRefund;
   const xu = findBuci(run, 'hex_shui_tian_xu');
-  if (xu) {
-    refund = baseRefund * 2;
+  if (xu?.effect.kind === 'sell_full_price') {
+    refund = baseRefund * 2 + (xu.effect.bonus ?? 0);
     consumeBuci(run, xu.id);
   }
   const qian = findBuci(run, 'hex_di_shan_qian');
@@ -614,11 +633,16 @@ export function applyBuciPurchaseHooks(run: RunState, item: { kind: string; pric
     // 风雷益：下一次购买扑克牌价 -N（一次性，本次即享并消耗卡片）
     const yi = findBuci(run, 'hex_feng_lei_yi');
     if (yi?.effect.kind === 'card_buy_discount_next') {
-      const rebate = Math.min(yi.effect.amount, item.price - 1);
+      const rebate = Math.min(yi.effect.amount, item.price);
       if (rebate > 0) {
         run.tongbao += rebate;
         notes.push(`【风雷益】扑克牌 -${rebate} 通宝`);
       }
+      const extraCards = yi.effect.extraCards ?? 0;
+      for (let i = 0; i < extraCards; i++) {
+        run.cardPool.push(makeRandomCard(Math.random, getBuciMods(run).sealChanceUp));
+      }
+      if (extraCards > 0) notes.push(`【风雷益】额外获得 ${extraCards} 张扑克牌`);
       consumeBuci(run, yi.id);
     }
     // 风天小畜：下一次购买扑克牌额外 +N 张（一次性，本次发放并消耗卡片）
@@ -644,23 +668,7 @@ export function applyBuciPurchaseHooks(run: RunState, item: { kind: string; pric
   }
 
   if (item.kind === 'character') {
-    const shi = findBuci(run, 'hex_di_shui_shi');
-    if (shi?.effect.kind === 'grant_seal_on_recruit') {
-      let granted = 0;
-      for (let i = 0; i < shi.effect.count && run.cardPool.length > 0; i++) {
-        const target = run.cardPool[Math.floor(Math.random() * run.cardPool.length)]!;
-        target.seal = 'xuanwu';
-        granted += 1;
-      }
-      consumeBuci(run, shi.id);
-      notes.push(`【地水师】牌库 ${granted} 张获玄武印`);
-    }
-    const sheng = findBuci(run, 'hex_di_feng_sheng');
-    if (sheng?.effect.kind === 'destiny_up_on_recruit') {
-      healDestiny(run, sheng.effect.amount);
-      consumeBuci(run, sheng.id);
-      notes.push(`【地风升】天命 +${sheng.effect.amount}`);
-    }
+    notes.push(...triggerRecruitHooks(run));
     // 消耗一次性招募折扣（地泽临 / 地火明夷，价格已在库存生成时计入）
     const recruitMods = getBuciMods(run);
     if (recruitMods.recruitDiscount > 0 || recruitMods.recruitDiscountAfterDefeat > 0) {
@@ -668,6 +676,32 @@ export function applyBuciPurchaseHooks(run: RunState, item: { kind: string; pric
     }
   }
 
+  return notes;
+}
+
+/**
+ * 招募成功钩子（黄金台购买、地天泰随机招募、事件直接招募统一走这里）：
+ * 地水师赐玄武印 / 地风升回天命，均一次性消耗。
+ */
+export function triggerRecruitHooks(run: RunState): string[] {
+  const notes: string[] = [];
+  const shi = findBuci(run, 'hex_di_shui_shi');
+  if (shi?.effect.kind === 'grant_seal_on_recruit') {
+    let granted = 0;
+    for (let i = 0; i < shi.effect.count && run.cardPool.length > 0; i++) {
+      const target = run.cardPool[Math.floor(Math.random() * run.cardPool.length)]!;
+      target.seal = 'xuanwu';
+      granted += 1;
+    }
+    consumeBuci(run, shi.id);
+    notes.push(`【地水师】牌库 ${granted} 张获玄武印`);
+  }
+  const sheng = findBuci(run, 'hex_di_feng_sheng');
+  if (sheng?.effect.kind === 'destiny_up_on_recruit') {
+    healDestiny(run, sheng.effect.amount);
+    consumeBuci(run, sheng.id);
+    notes.push(`【地风升】天命 +${sheng.effect.amount}`);
+  }
   return notes;
 }
 

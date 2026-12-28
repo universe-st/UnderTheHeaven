@@ -23,6 +23,36 @@ TRIGRAM = {
     '巽': (0, 1, 1), '坎': (0, 1, 0), '艮': (0, 0, 1), '坤': (0, 0, 0),
 }
 PUBLIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'public')
+# 2026-12-28 叠加程序化金框六爻牌匾的 5 张纯卦：code -> (面板中心 y, 自上而下 6 爻)
+PURE_OVERLAY = {
+    'dui': (220, [0, 1, 1, 0, 1, 1]),
+    'zhen': (255, [0, 0, 1, 0, 0, 1]),
+    'xun': (252, [1, 1, 0, 1, 1, 0]),
+    'kan': (185, [0, 1, 0, 0, 1, 0]),
+    'gen': (254, [1, 0, 0, 1, 0, 0]),
+}
+
+
+def gold_at(p, x: int, y: int) -> bool:
+    """牌匾金条像素判定（实线中段为金色渐变；背景为深墨）。"""
+    r, g, b, a = p[x, y]
+    return a > 200 and r > 150 and g > 110 and r - b > 40
+
+
+def check_pure_overlay(path: str, cy: int, target: list[int]) -> list[str]:
+    """叠加牌匾的纯卦：牌匾位置/爻高固定，直接采样每一爻的左半段与中心缺口。"""
+    im = Image.open(path).convert('RGBA')
+    p = im.load()
+    errs = []
+    for i, solid in enumerate(target):
+        y = cy - 100 + i * 40  # 与叠加脚本布局一致：面板高 252、爻高 21、间距 19（按 3× 渲染后缩回）
+        left = gold_at(p, 200, y)   # 左半段：实线/虚线都应有金条
+        center = gold_at(p, 256, y)  # 中心：实线有金、虚线为深墨缺口
+        if not left:
+            errs.append(f'第 {i + 1} 爻左侧应见金条（y={y}）')
+        if center != bool(solid):
+            errs.append(f'第 {i + 1} 爻应为 {"阳（实）" if solid else "阴（虚）"}（y={y}）')
+    return errs
 
 
 def expected_top_down(upper: str, lower: str) -> list[int]:
@@ -69,6 +99,10 @@ def main() -> int:
                 pure += 1
                 if Image.open(path).size != (512, 512):
                     failures.append(f'{name}: 纯卦专属主视觉应为 512×512')
+                elif ucode in PURE_OVERLAY:
+                    cy, target = PURE_OVERLAY[ucode]
+                    for e in check_pure_overlay(path, cy, target):
+                        failures.append(f'{name}: {e}')
                 continue
             drawn = read_drawn(path)
             if drawn is None:
@@ -82,7 +116,7 @@ def main() -> int:
         print('\n'.join(failures))
         print(f'FAIL: {len(failures)} 项异常（通过 {checked} 张程序化卦象）')
         return 1
-    print(f'OK: {checked} 张程序化卦象爻位全部正确；{pure} 张纯卦专属主视觉存在（画面需人工校验）')
+    print(f'OK: {checked} 张程序化卦象爻位全部正确；{pure} 张纯卦专属主视觉存在（其中 5 张叠加牌匾爻位已自动校验；乾/离/坤 3 张为人工核对）')
     return 0
 
 

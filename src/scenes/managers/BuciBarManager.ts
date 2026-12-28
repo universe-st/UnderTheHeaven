@@ -4,7 +4,7 @@
  * 避免遮挡下方界面元素）；信息窗口内含卦名、稀有度、卦象图、效果描述、数量，
  * 以及按权限显示的「使用」「出售」按钮。
  * 使用权限（按 usage 字段 + 上下文）：
- *   - shop：主动卦可「使用」（泽火革→替换商品回调；地图行动卦除外）
+ *   - shop：主动卦可「使用」（usage 含 shop；地图行动卦除外）
  *   - battle：主动技阶段可「使用」（地图行动卦除外）
  *   - map：地图行动卦（震为雷/雷泽归妹）经 onMapAction 回调使用；其余仅展示信息
  * 出售权限：仅黄金台。
@@ -22,6 +22,7 @@ import { PLAYER_CHARACTERS } from '../../models/Character';
 import type { PlayerCharacterId } from '../../models/Character';
 import {
   useSimpleActive,
+  simpleActiveBlockReason,
   resolveRemoveCharacter,
   resolveRemoveCardHeal,
   resolveRemoveCardsForTongbao,
@@ -43,8 +44,6 @@ export interface BuciBarOptions {
   battleActivePhase?: boolean;
   /** 地图：地图行动卦（震为雷/雷泽归妹）「使用」回调（成功后在场景内消耗卦象） */
   onMapAction?: (card: BuCiCard) => void;
-  /** 黄金台：泽火革「替换一件商品」回调（场景提供商品选择） */
-  onReplaceShopItem?: (card: BuCiCard) => void;
   /** 使用/出售/交互结算后由场景刷新自身显示（天命/通宝等） */
   onStateChanged(): void;
 }
@@ -351,16 +350,6 @@ export class BuciBarManager {
       this.options.onMapAction(card);
       return;
     }
-    // 泽火革：替换一件商品，由黄金台场景弹商品选择
-    if (effect.kind === 'replace_shop_item') {
-      if (this.options.context !== 'shop' || !this.options.onReplaceShopItem) {
-        this.showToast('仅可在黄金台使用');
-        return;
-      }
-      this.refresh();
-      this.options.onReplaceShopItem(card);
-      return;
-    }
     // 天风姤：移除角色（已有选人弹窗）
     if (effect.kind === 'remove_character') {
       if (run.roster.length === 0) {
@@ -418,6 +407,11 @@ export class BuciBarManager {
       return;
     }
     // 纯数值类主动（乾为天 / 天地否 / 离为火 等）
+    const blockReason = simpleActiveBlockReason(run, card);
+    if (blockReason !== null) {
+      this.showToast(blockReason);
+      return;
+    }
     const desc = useSimpleActive(run, card.id);
     if (desc === null) {
       this.showToast('当前无法使用');

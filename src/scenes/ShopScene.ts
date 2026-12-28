@@ -19,7 +19,7 @@ import {
   isPatternBoostBuci,
   isBattleBuffBuci,
 } from '../models/Shop';
-import { applyShopEnterHooks, consumeActiveBuci } from '../engine/BuciEffects';
+import { applyShopEnterHooks } from '../engine/BuciEffects';
 import { UIFactory } from '../utils/UIFactory';
 import { createPokerCardVisual } from '../utils/CardVisual';
 import { GameAudioManager } from '../utils/GameAudioManager';
@@ -133,7 +133,6 @@ export class ShopScene extends Phaser.Scene {
   private rosterText: Phaser.GameObjects.Text | null = null;
   private buciHint: Phaser.GameObjects.Text | null = null;
   private buciBar: BuciBarManager | null = null;
-  private replaceModal: Phaser.GameObjects.Container | null = null;
   private detailModal: ShopDetailModal | null = null;
   private toast: Phaser.GameObjects.Container | null = null;
   private toastTween: Phaser.Tweens.Tween | null = null;
@@ -169,8 +168,6 @@ export class ShopScene extends Phaser.Scene {
 
     this.detailModal?.destroy();
     this.detailModal = null;
-    this.replaceModal?.destroy();
-    this.replaceModal = null;
     this.buciBar?.destroy();
     this.buciBar = null;
     this.toastTween?.stop();
@@ -371,7 +368,6 @@ export class ShopScene extends Phaser.Scene {
       x: cx + 62,
       y: buciY,
       context: 'shop',
-      onReplaceShopItem: (card) => this.replaceShopItem(card),
       onStateChanged: () => {
         this.refreshStatus();
         this.buildStock();
@@ -443,12 +439,11 @@ export class ShopScene extends Phaser.Scene {
     run.tongbao -= price;
     const mods = getBuciMods(run);
     if (mods.freeRefreshCount > 0) {
-      // 免费次数抵扣一次（本次刷新免费）
+      // 免费次数抵扣一次（本次刷新免费）；未实际使用固定价时不清除 refreshFixed
       run.buciMods = { ...mods, freeRefreshCount: mods.freeRefreshCount - 1 };
-    }
-    if (mods.refreshFixed !== null) {
-      // 雷风恒：刷新价固定只作用于一次刷新，刷新后清除
-      run.buciMods = { ...getBuciMods(run), refreshFixed: null };
+    } else if (mods.refreshFixed !== null) {
+      // 固定刷新价只作用于一次刷新，刷新后清除
+      run.buciMods = { ...mods, refreshFixed: null };
     }
     this.refreshCount += 1;
     this.stock = generateShopStock(run, Math.random);
@@ -514,7 +509,7 @@ export class ShopScene extends Phaser.Scene {
     const zoneH = btnTop - 4 - top;
     const cardZone = this.add.zone(cx, top + zoneH / 2, cardW, zoneH).setInteractive({ cursor: 'pointer' });
     cardZone.on('pointerdown', () => {
-      if (this.replaceModal || this.detailModal) return;
+      if (this.detailModal) return;
       GameAudioManager.playSfx(this, 'sfx_button');
       this.openDetail(index);
     });
@@ -1154,7 +1149,7 @@ export class ShopScene extends Phaser.Scene {
   // ── 详情弹窗 ──
 
   private openDetail(index: number): void {
-    if (this.replaceModal || this.detailModal) return;
+    if (this.detailModal) return;
     const run = RunManager.getRun();
     const item = this.stock[index];
     if (!run || !item) return;
@@ -1270,86 +1265,6 @@ export class ShopScene extends Phaser.Scene {
         toast.destroy();
       },
     });
-  }
-
-  // ── 泽火革：替换商品 ──
-
-  /** 泽火革：选择一件商品替换为随机新商品，替换成功即消耗泽火革 */
-  private replaceShopItem(card: BuCiCard): void {
-    const run = RunManager.getRun();
-    if (!run || this.replaceModal || this.stock.length === 0) return;
-    this.closeDetailModal();
-    const { width, height } = this.scale;
-    const cx = width / 2;
-    const panelW = 780;
-    const rowH = 66;
-    const rowGap = 12;
-    const rowsTop = 118;
-    const panelH = rowsTop + this.stock.length * (rowH + rowGap) + 100;
-    const px = (width - panelW) / 2;
-    const py = (height - panelH) / 2;
-
-    const container = this.add.container(0, 0).setDepth(DEPTH_OVERLAY + 5);
-    this.replaceModal = container;
-    const close = (): void => {
-      container.destroy();
-      if (this.replaceModal === container) this.replaceModal = null;
-    };
-    container.add(UIFactory.modalOverlay(this, width, height, close));
-    container.add(UIFactory.modalPanel(this, px, py, panelW, panelH, 12));
-    container.add(this.add.zone(px + panelW / 2, py + panelH / 2, panelW, panelH).setInteractive());
-    container.add(this.add.text(cx, py + 48, '选择要替换的商品（泽火革）', {
-      fontSize: '34px', fontFamily: FONT_FAMILY, fontStyle: 'bold', color: '#3a2010',
-      stroke: '#f0e8d8', strokeThickness: 3,
-    }).setOrigin(0.5));
-
-    this.stock.forEach((item, i) => {
-      const ry = py + rowsTop + i * (rowH + rowGap) + rowH / 2;
-      const rowW = panelW - 100;
-      const rowX = cx - rowW / 2;
-      const bought = this.purchased.has(i);
-      const rowBg = this.add.graphics();
-      rowBg.fillStyle(bought ? 0x4a3a2a : 0x2a1508, bought ? 0.55 : 1);
-      rowBg.fillRoundedRect(rowX, ry - rowH / 2, rowW, rowH, 10);
-      rowBg.lineStyle(1.5, 0x8a6830, 0.8);
-      rowBg.strokeRoundedRect(rowX, ry - rowH / 2, rowW, rowH, 10);
-      container.add(rowBg);
-      container.add(this.add.text(rowX + 28, ry, this.itemLabel(item), {
-        fontSize: '28px', fontFamily: FONT_FAMILY, fontStyle: 'bold',
-        color: bought ? '#a89878' : '#ffe9b0',
-        stroke: '#1a0800', strokeThickness: 2,
-      }).setOrigin(0, 0.5));
-      const rowPrice = shopPriceView(item.price);
-      container.add(this.add.text(rowX + rowW - 28, ry, rowPrice.text, {
-        fontSize: '28px', fontFamily: FONT_FAMILY, fontStyle: 'bold',
-        color: rowPrice.isRebate ? SHOP_REBATE_COLOR_ON_DARK : '#ffd98a',
-        stroke: '#1a0800', strokeThickness: 2,
-      }).setOrigin(1, 0.5));
-      const zone = this.add.zone(cx, ry, rowW, rowH).setInteractive({ cursor: 'pointer' });
-      zone.on('pointerdown', () => {
-        GameAudioManager.playSfx(this, 'sfx_button');
-        // 生成一件随机新商品替换之
-        const fresh = generateShopStock(run, Math.random)[0];
-        if (!fresh) return;
-        this.stock[i] = fresh;
-        this.purchased.delete(i);
-        consumeActiveBuci(run, card.id);
-        RunManager.save();
-        close();
-        this.buildStock();
-        this.buciBar?.refresh();
-        this.refreshStatus();
-        this.buildRefreshButton();
-        this.showToast('已替换一件商品');
-      });
-      container.add(zone);
-    });
-
-    // 取消按钮（触控高度 68）
-    this.createActionButton(container, cx, py + panelH - 54, 240, 68, '取 消', 'secondary', () => {
-      GameAudioManager.playSfx(this, 'sfx_button');
-      close();
-    }, 30);
   }
 
   private itemLabel(item: ShopItem): string {

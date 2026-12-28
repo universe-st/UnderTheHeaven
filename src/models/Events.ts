@@ -4,10 +4,11 @@ import { HEXAGRAM_CATALOG, addBuciToBar, characterPrice } from './Shop';
 import { PLAYER_CHARACTER_LIST, type PlayerCharacterId } from './Character';
 import { ROSTER_MAX, BUCI_BAR_MAX } from './RunState';
 import {
-  applyEventCostHalf,
+  applyEventCostWaive,
   applyEventTongbaoMult,
   blockEventDestinyLoss,
   triggerHealOnGoodEvent,
+  triggerRecruitHooks,
 } from '../engine/BuciEffects';
 
 /**
@@ -510,11 +511,11 @@ export function scaleTongbaoByChapter(floor: number, amount: number): number {
   return Math.round(amount * eventTongbaoMultiplier(floor));
 }
 
-/** 事件代价预览：若持有雷水解（事件代价减半，一次性），显示减半后的实际代价（不消耗卦象） */
+/** 事件代价预览：若持有雷水解（事件代价免除，一次性），显示免除后的实际代价 0（不消耗卦象） */
 export function previewEventCost(run: RunState, cost: number): number {
   if (cost <= 0) return cost;
   const hasJie = run.buciCards.some((c) => c.id === 'hex_lei_shui_jie' && c.count > 0);
-  return hasJie ? Math.max(0, Math.ceil(cost / 2)) : cost;
+  return hasJie ? 0 : cost;
 }
 
 /**
@@ -751,7 +752,7 @@ function resolveEffect(run: RunState, effect: EventEffect, rng: () => number): {
   return result;
 }
 
-/** 事件卦象修正 + 原结算（雷水解减半 / 山水蒙抵挡天命扣减 / 雷火丰通宝翻倍） */
+/** 事件卦象修正 + 原结算（雷水解免除 / 山水蒙抵挡天命扣减 / 雷火丰通宝翻倍） */
 function resolveEffectInner(run: RunState, effect: EventEffect, rng: () => number): { description: string; success?: boolean; shopItem?: ShopItem; startBattle?: boolean } {
   switch (effect.type) {
     case 'none':
@@ -800,7 +801,7 @@ function resolveEffectInner(run: RunState, effect: EventEffect, rng: () => numbe
     }
 
     case 'destiny_random': {
-      const cost = applyEventCostHalf(run, effect.cost); // 雷水解：事件代价减半（一次）
+      const cost = applyEventCostWaive(run, effect.cost); // 雷水解：事件代价免除（一次）
       if (run.tongbao < cost) {
         return { description: '通宝不足，卦钱付不起。', success: false };
       }
@@ -823,7 +824,7 @@ function resolveEffectInner(run: RunState, effect: EventEffect, rng: () => numbe
     }
 
     case 'buy_buci': {
-      const cost = applyEventCostHalf(run, effect.cost); // 雷水解
+      const cost = applyEventCostWaive(run, effect.cost); // 雷水解
       if (run.tongbao < cost) {
         return { description: `通宝不足（需 ${cost}）。`, success: false };
       }
@@ -891,11 +892,12 @@ function resolveEffectInner(run: RunState, effect: EventEffect, rng: () => numbe
       }
       run.roster.push(effect.characterId);
       const name = PLAYER_CHARACTER_LIST.find((c) => c.id === effect.characterId)?.name ?? effect.characterId;
-      return { description: `获得角色：${name}！` };
+      const extra = triggerRecruitHooks(run);
+      return { description: [`获得角色：${name}！`, ...extra].join(' ') };
     }
 
     case 'trade': {
-      const cost = applyEventCostHalf(run, effect.tongbaoCost); // 雷水解
+      const cost = applyEventCostWaive(run, effect.tongbaoCost); // 雷水解
       if (run.tongbao < cost) {
         return { description: '通宝不足，交易作罢。', success: false };
       }
@@ -912,7 +914,7 @@ function resolveEffectInner(run: RunState, effect: EventEffect, rng: () => numbe
     }
 
     case 'gamble': {
-      const cost = applyEventCostHalf(run, effect.tongbaoCost); // 雷水解
+      const cost = applyEventCostWaive(run, effect.tongbaoCost); // 雷水解
       if (run.tongbao < cost) {
         return { description: '通宝不足，无法下注。', success: false };
       }

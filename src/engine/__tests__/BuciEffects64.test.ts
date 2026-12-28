@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { createNewRun, getBuciMods } from '../../models/RunState';
+import { createNewRun, getBuciMods, ROSTER_MAX } from '../../models/RunState';
 import type { BuCiCard, RunState, MapNode } from '../../models/RunState';
+import { PLAYER_CHARACTER_LIST } from '../../models/Character';
 import { HEXAGRAM_CATALOG, generateShopStock, purchase, sellBuci, effectiveRefreshPrice, REFRESH_BASE_PRICE } from '../../models/Shop';
 import type { ShopItem } from '../../models/Shop';
 import { createRng } from '../MapGenerator';
@@ -8,6 +9,7 @@ import { applyEventChoice } from '../../models/Events';
 import type { GameEvent } from '../../models/Events';
 import {
   useSimpleActive,
+  simpleActiveBlockReason,
   findBuci,
   triggerDestinyUpOnBattleWin,
   triggerWinHealIfLow,
@@ -110,18 +112,45 @@ describe('新主动卦（useSimpleActive）', () => {
     useSimpleActive(run, 'hex_huo_ze_kui');
     const mods = getBuciMods(run);
     expect(mods.recruitDiscount).toBe(30);
-    expect(mods.freeRefreshCount).toBe(1);
+    expect(mods.freeRefreshCount).toBe(5);
     expect(mods.vitalityUpNextBattle).toBe(150);
     expect(mods.removeEnemyCardNext).toBe(true);
     expect(findBuci(run, 'hex_di_tian_tai')).toBeNull(); // 地天泰主动使用后消耗
   });
 
-  it('泽山咸：使用其他主动卦时额外回 5 天命', () => {
+  it('泽山咸：使用其他主动卦时额外回 15 天命', () => {
     const run = makeRun([cardFromCatalog('hex_shan_tian_da_xu'), cardFromCatalog('hex_ze_shan_xian')]);
     run.destiny = 50;
     useSimpleActive(run, 'hex_shan_tian_da_xu');
-    expect(run.destiny).toBe(55); // +5 泽山咸
+    expect(run.destiny).toBe(65); // +15 泽山咸
     expect(findBuci(run, 'hex_ze_shan_xian')).toBeNull();
+  });
+
+  it('泽火革：改为通宝 +90', () => {
+    const run = makeRun([cardFromCatalog('hex_ze_huo_ge')]);
+    const t0 = run.tongbao;
+    expect(useSimpleActive(run, 'hex_ze_huo_ge')).toContain('+90');
+    expect(run.tongbao).toBe(t0 + 90);
+    expect(findBuci(run, 'hex_ze_huo_ge')).toBeNull();
+  });
+
+  it('地天泰：阵容已满时不可用、不消耗', () => {
+    const run = makeRun([cardFromCatalog('hex_di_tian_tai')]);
+    run.roster = PLAYER_CHARACTER_LIST.slice(0, ROSTER_MAX).map((c) => c.id);
+    expect(simpleActiveBlockReason(run, run.buciCards[0]!)).toBe('阵容已满，无法招募');
+    expect(useSimpleActive(run, 'hex_di_tian_tai')).toBeNull();
+    expect(findBuci(run, 'hex_di_tian_tai')).not.toBeNull();
+  });
+
+  it('地天泰招募成功同样触发「招募时」卦象（地风升回 10 天命并消耗）', () => {
+    const run = makeRun([cardFromCatalog('hex_di_tian_tai'), cardFromCatalog('hex_di_feng_sheng')]);
+    run.roster = ['hanxin'];
+    run.destiny = 50;
+    const desc = useSimpleActive(run, 'hex_di_tian_tai');
+    expect(run.roster).toHaveLength(2);
+    expect(run.destiny).toBe(60);
+    expect(desc).toContain('地风升');
+    expect(findBuci(run, 'hex_di_feng_sheng')).toBeNull();
   });
 });
 
@@ -149,10 +178,24 @@ describe('mitigateDefeat 战败扣减修正链', () => {
     expect(run.destinyMax).toBe(m0 - 10);
   });
 
-  it('山风蛊：扣减减半（向上取整）', () => {
+  it('火水未济：天命高于新上限时同步压到新上限（避免 destiny > destinyMax 的坏档）', () => {
+    const run = makeRun([cardFromCatalog('hex_huo_shui_wei_ji')]);
+    run.destinyMax = 80;
+    run.destiny = 75;
+    const { loss } = mitigateDefeat(run, 20);
+    expect(loss).toBe(0);
+    expect(run.destinyMax).toBe(70);
+    expect(run.destiny).toBe(70);
+    expect(run.destiny).toBeLessThanOrEqual(run.destinyMax);
+  });
+
+  it('山风蛊：扣减减半（向上取整），并返还 25 通宝', () => {
     const run = makeRun([cardFromCatalog('hex_shan_feng_gu')]);
+    const t0 = run.tongbao;
     const { loss } = mitigateDefeat(run, 21);
     expect(loss).toBe(11); // ceil(21/2)
+    expect(run.tongbao).toBe(t0 + 25);
+    expect(findBuci(run, 'hex_shan_feng_gu')).toBeNull();
   });
 
   it('护盾吸收扣减', () => {
@@ -190,7 +233,7 @@ describe('adjustBattleReward 战斗胜利奖励', () => {
     expect(findBuci(run, 'hex_lei_tian_da_zhuang')).toBeNull();
   });
 
-  it('雷山小过 +5、火地晋精英 +20、火山旅 +25、泽风大过 -20 组合', () => {
+  it('雷山小过 +25、火地晋精英 +50、火山旅 +25、泽风大过 -20 组合', () => {
     const run = makeRun([
       cardFromCatalog('hex_lei_shan_xiao_guo'),
       cardFromCatalog('hex_huo_di_jin'),
@@ -198,7 +241,7 @@ describe('adjustBattleReward 战斗胜利奖励', () => {
     ]);
     run.buciMods = { nextBattleRewardPenalty: 20 };
     const { reward } = adjustBattleReward(run, 'elite', 10);
-    expect(reward).toBe(10 + 5 + 20 + 25 - 20); // 40
+    expect(reward).toBe(10 + 25 + 50 + 25 - 20); // 90
     expect(getBuciMods(run).nextBattleRewardPenalty).toBe(0);
   });
 
@@ -219,34 +262,39 @@ describe('adjustBattleReward 战斗胜利奖励', () => {
 // ═══ 牌库类胜利效果 ═══
 
 describe('牌库类胜利/交互效果', () => {
-  it('火天大有：胜利掉 1 张随机扑克牌入牌库', () => {
+  it('火天大有：胜利获得 8 张随机扑克牌入牌库', () => {
     const run = makeRun([cardFromCatalog('hex_huo_tian_da_you')]);
     const n0 = run.cardPool.length;
     triggerDropCardOnWin(run, createRng(7));
-    expect(run.cardPool.length).toBe(n0 + 1);
+    expect(run.cardPool.length).toBe(n0 + 8);
     expect(findBuci(run, 'hex_huo_tian_da_you')).toBeNull();
   });
 
-  it('火风鼎：胜利时牌库随机 1 张获四象印', () => {
+  it('火风鼎：胜利时牌库随机 3 张获四象印（牌库只有 2 张则 2 张都带印）', () => {
     const run = makeRun([cardFromCatalog('hex_huo_feng_ding')]);
     run.cardPool = [
       { uid: 'a', suit: 'spade', rank: 7, rankLabel: '7', score: 7 },
       { uid: 'b', suit: 'heart', rank: 9, rankLabel: '9', score: 9 },
     ];
     triggerSealOnWin(run, createRng(3));
-    expect(run.cardPool.some((c) => c.seal !== undefined)).toBe(true);
+    expect(run.cardPool.every((c) => c.seal !== undefined)).toBe(true);
   });
 
-  it('风泽中孚：胜利时牌库随机 2 张各 +1 点数', () => {
+  it('风泽中孚：胜利时牌库随机 4 张各 +2 点数', () => {
     const run = makeRun([cardFromCatalog('hex_feng_ze_zhong_fu')]);
     run.cardPool = [
       { uid: 'a', suit: 'spade', rank: 7, rankLabel: '7', score: 7 },
       { uid: 'b', suit: 'heart', rank: 9, rankLabel: '9', score: 9 },
       { uid: 'c', suit: 'club', rank: 5, rankLabel: '5', score: 5 },
+      { uid: 'd', suit: 'diamond', rank: 8, rankLabel: '8', score: 8 },
+      { uid: 'e', suit: 'spade', rank: 10, rankLabel: '10', score: 10 },
     ];
     triggerPoolScoreUpOnWin(run, createRng(5));
     const boosted = run.cardPool.filter((c) => c.score > c.rank).length;
-    expect(boosted).toBe(2);
+    expect(boosted).toBe(4);
+    for (const c of run.cardPool) {
+      expect(c.score === c.rank || c.score === c.rank + 2).toBe(true);
+    }
   });
 
   it('巽为风：移除最多 3 张牌，每张 +8 通宝', () => {
@@ -275,11 +323,11 @@ describe('牌库类胜利/交互效果', () => {
     expect(run.cardPool.find((c) => c.uid === 'b')!.seal).toBeUndefined();
   });
 
-  it('风火家人：复制 1 张入牌库', () => {
+  it('风火家人：复制 2 张入牌库', () => {
     const run = makeRun([cardFromCatalog('hex_feng_huo_jia_ren')]);
     run.cardPool = [{ uid: 'a', suit: 'spade', rank: 7, rankLabel: '7', score: 7 }];
     resolveCopyCardToPool(run, 'a');
-    expect(run.cardPool).toHaveLength(2);
+    expect(run.cardPool).toHaveLength(3);
     expect(run.cardPool[1]!.uid).not.toBe('a');
   });
 
@@ -292,35 +340,35 @@ describe('牌库类胜利/交互效果', () => {
     expect(run.destiny).toBe(70);
   });
 
-  it('天风姤 + 地雷复：移除角色回天命并返还 15 通宝', () => {
+  it('天风姤 + 地雷复：移除角色回天命并返还 45 通宝', () => {
     const run = makeRun([cardFromCatalog('hex_tian_feng_gou'), cardFromCatalog('hex_di_lei_fu')]);
     run.roster = ['hanxin', 'zhangfei'];
     run.destiny = 50;
     const t0 = run.tongbao;
     const desc = resolveRemoveCharacter(run, 'zhangfei');
-    expect(desc).toContain('返还 15 通宝');
+    expect(desc).toContain('返还 45 通宝');
     expect(run.roster).toEqual(['hanxin']);
-    expect(run.tongbao).toBe(t0 + 15);
+    expect(run.tongbao).toBe(t0 + 45);
   });
 });
 
 // ═══ 商店钩子 ═══
 
 describe('商店 / 出售 / 刷新钩子', () => {
-  it('applyBuciSellHooks：水天需返全价 + 地山谦额外 50%', () => {
+  it('applyBuciSellHooks：水天需返全价 +20，地山谦额外 +200%', () => {
     const run = makeRun([cardFromCatalog('hex_shui_tian_xu'), cardFromCatalog('hex_di_shan_qian')]);
-    expect(applyBuciSellHooks(run, 10)).toBe(30); // 10×2×1.5
+    expect(applyBuciSellHooks(run, 10)).toBe(120); // (10×2+20)×3
     expect(run.buciCards).toHaveLength(0);
     // 无增益卦
     expect(applyBuciSellHooks(makeRun([]), 10)).toBe(10);
   });
 
-  it('sellBuci：出售返还并入账（地山谦 +50%）', () => {
+  it('sellBuci：出售返还并入账（地山谦 +200%）', () => {
     const run = makeRun([cardFromCatalog('hex_di_shan_qian'), cardFromCatalog('hex_qian_wei_tian')]);
     const t0 = run.tongbao;
-    const refund = sellBuci(run, 'hex_qian_wei_tian'); // 50/2=25 → ×1.5 = 38（round）
-    expect(refund).toBe(38);
-    expect(run.tongbao).toBe(t0 + 38);
+    const refund = sellBuci(run, 'hex_qian_wei_tian'); // 50/2=25 → ×3 = 75
+    expect(refund).toBe(75);
+    expect(run.tongbao).toBe(t0 + 75);
     expect(run.buciCards.some((c) => c.id === 'hex_qian_wei_tian')).toBe(false);
   });
 
@@ -333,26 +381,26 @@ describe('商店 / 出售 / 刷新钩子', () => {
     expect(purchase(run, item)).toBe(true);
     expect(run.roster).toContain('zhangfei');
     expect(run.cardPool[0]!.seal).toBe('xuanwu');
-    expect(run.destiny).toBe(55);
+    expect(run.destiny).toBe(60); // 地风升 +10
     expect(getBuciMods(run).recruitDiscount).toBe(0);
     expect(getBuciMods(run).recruitDiscountAfterDefeat).toBe(0);
   });
 
-  it('purchase 扑克牌：风雷益本次即享 -5，风天小畜额外 +1 张，水泽节返利（均一次性，购买后卡片消耗）', () => {
+  it('purchase 扑克牌：风雷益免单+3 张，风天小畜 +6 张，水泽节全额返利（均一次性）', () => {
     const run = makeRun([cardFromCatalog('hex_feng_lei_yi'), cardFromCatalog('hex_feng_tian_xiao_chu'), cardFromCatalog('hex_shui_ze_jie')]);
     const t0 = run.tongbao;
     const item: ShopItem = { kind: 'card', card: { uid: 'x', suit: 'spade', rank: 10, rankLabel: '10', score: 10 }, price: 10 };
     expect(purchase(run, item)).toBe(true);
-    // 10 支出；风雷益 -5（返 5）；水泽节返利 10%×10=1；风天小畜 +1 张随机
-    expect(run.tongbao).toBe(t0 - 10 + 5 + 1);
-    expect(run.cardPool.length).toBe(2);
-    // 三张卦卡片均一次性消耗
+    // 10 支出；风雷益返 10（免单）；水泽节返还 100%×10=10；扑克牌 1 张 + 风雷益 3 张 + 风天小畜 6 张
+    expect(run.tongbao).toBe(t0 - 10 + 10 + 10);
+    expect(run.cardPool.length).toBe(1 + 3 + 6);
+    // 三张卦均一次性消耗
     expect(findBuci(run, 'hex_feng_lei_yi')).toBeNull();
     expect(findBuci(run, 'hex_feng_tian_xiao_chu')).toBeNull();
     expect(findBuci(run, 'hex_shui_ze_jie')).toBeNull();
   });
 
-  it('effectiveRefreshPrice：雷风恒固定 5（仅本次刷新后清除） / 水山蹇免费优先', () => {
+  it('effectiveRefreshPrice：refreshFixed 固定价 / 免费次数优先', () => {
     const run = makeRun([]);
     run.buciMods = { refreshFixed: 5 };
     expect(effectiveRefreshPrice(run, 9)).toBe(5);
@@ -381,7 +429,7 @@ describe('商店 / 出售 / 刷新钩子', () => {
     expect(findBuci(run, 'hex_shui_di_bi')).toBeNull(); // 卡片进店时已消耗
   });
 
-  it('applyShopEnterHooks：进店触发卦象均一次性并直接结算', () => {
+  it('applyShopEnterHooks：水风井+30、雷风恒+45 均进店直接给通宝；其余设下一次修饰并一次性消耗', () => {
     const run = makeRun([
       cardFromCatalog('hex_shui_feng_jing'),
       cardFromCatalog('hex_ze_lei_sui'),
@@ -393,21 +441,21 @@ describe('商店 / 出售 / 刷新钩子', () => {
     const t0 = run.tongbao;
     applyShopEnterHooks(run);
     const mods = getBuciMods(run);
-    // 水风井：本次进店直接 +10 通宝；泽雷随：本次进店直接回 12 天命
-    expect(run.tongbao).toBe(t0 + 10);
+    // 水风井 +30、雷风恒 +45 直接入账；泽雷随回 12 天命
+    expect(run.tongbao).toBe(t0 + 30 + 45);
     expect(run.destiny).toBe(62);
-    // 雷风恒：设下一次刷新费固定；风山渐：设下一次带印概率；水地比：设下一次折扣
-    expect(mods.refreshFixed).toBe(5);
-    expect(mods.sealChanceUp).toBe(25);
+    // 风山渐：设下一次带印概率 +75%；水地比：设下一次折扣 15%
+    expect(mods.refreshFixed).toBeNull();
+    expect(mods.sealChanceUp).toBe(75);
     expect(mods.nextShopDiscount).toBe(15);
     expect(run.buciCards).toHaveLength(0); // 全部一次性消耗
   });
 
-  it('applyNodeEnterHooks：水雷屯 进入节点直接 +10 通宝（一次性）', () => {
+  it('applyNodeEnterHooks：水雷屯 进入节点直接 +30 通宝（一次性）', () => {
     const run = makeRun([cardFromCatalog('hex_shui_lei_tun')]);
     const t0 = run.tongbao;
     applyNodeEnterHooks(run);
-    expect(run.tongbao).toBe(t0 + 10);
+    expect(run.tongbao).toBe(t0 + 30);
     expect(findBuci(run, 'hex_shui_lei_tun')).toBeNull();
   });
 
@@ -416,7 +464,7 @@ describe('商店 / 出售 / 刷新钩子', () => {
     run.destiny = 50;
     applyNodeEnterHooks(run);
     applyShopEnterHooks(run);
-    expect(run.tongbao).toBe(1000 + 10 + 10);
+    expect(run.tongbao).toBe(1000 + 30 + 30);
     expect(run.destiny).toBe(62);
     expect(run.buciCards).toHaveLength(0); // 三张均消耗
   });
@@ -496,12 +544,12 @@ describe('事件卦象钩子', () => {
     };
   }
 
-  it('雷水解：事件通宝代价减半（问前程 10 → 5）', () => {
+  it('雷水解：事件通宝代价免除（10 → 0）', () => {
     const run = makeRun([cardFromCatalog('hex_lei_shui_jie')]);
     const t0 = run.tongbao;
     const result = applyEventChoice(run, eventWith({ label: 'x', effect: { type: 'destiny_random', cost: 10, winChance: 1, win: 15, lose: 0 } }), 0, createRng(1));
     expect(result.success).toBe(true);
-    expect(run.tongbao).toBe(t0 - 5);
+    expect(run.tongbao).toBe(t0);
     expect(findBuci(run, 'hex_lei_shui_jie')).toBeNull();
   });
 
