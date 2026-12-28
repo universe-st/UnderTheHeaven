@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""生成六十四卦卦象图（6 爻：实线/虚线），输出 public/hex_<上卦码>_<下卦码>.png。
+"""生成 56 张非纯卦卦象图（6 爻：实线/虚线），输出 public/hex_<上卦码>_<下卦码>.png。
 八卦三爻模式（自下而上）：乾111 兑110 离101 震100 巽011 坎010 艮001 坤000。
+
+注意：
+- 卦象按「初爻在下、上爻在上」绘制（画布 y 轴向下，需将自下而上的爻序反序后落笔）；
+- 8 张纯卦（上下卦相同）使用专属水墨主视觉（512×512，见 17-纯卦专属插画生成清单），
+  本脚本跳过不覆盖；校验见 scripts/verify_hexagrams.py。
 """
 import os
 from PIL import Image, ImageDraw
@@ -39,7 +44,8 @@ def hexagram_lines(upper: str, lower: str) -> list[int]:
 def render(hex_id: str, upper: str, lower: str, out: str) -> None:
     img = Image.new('RGBA', (SIZE, SIZE), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    lines = hexagram_lines(upper, lower)
+    # hexagram_lines 自下而上（初爻 → 上爻）；画布 y 轴向下，反序后落笔，保证上卦在上、下卦在下
+    lines = list(reversed(hexagram_lines(upper, lower)))
     total_h = len(lines) * LINE_H + (len(lines) - 1) * GAP
     y0 = (SIZE - total_h) / 2
     for i, solid in enumerate(lines):
@@ -61,10 +67,13 @@ def main() -> None:
     count = 0
     for upper in CODES:
         for lower in CODES:
+            if upper == lower:
+                # 纯卦使用专属插画，禁止用程序化图覆盖
+                continue
             hex_id = f'hex_{CODES[upper]}_{CODES[lower]}'
             render(hex_id, upper, lower, os.path.join(out_dir, f'{hex_id}.png'))
             count += 1
-    print(f'共生成 {count} 张卦象图 -> {out_dir}')
+    print(f'共生成 {count} 张卦象图（8 张纯卦保留专属插画，跳过） -> {out_dir}')
 
 
 if __name__ == '__main__':
